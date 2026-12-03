@@ -2106,17 +2106,21 @@ function buildLayers() {
   });
 }
 
+// Castle damage shows on the tower (D23): cracks and soot as it loses HP, smoke from 20 % damage,
+// fire below half, and a collapse into rubble when the walls fall.
+let castleFallAt = 0;
 function drawCastle(hpFrac) {
+  const fallen = screen === "play" && S && hpFrac <= 0;
+  if (!fallen) castleFallAt = 0; else if (!castleFallAt) castleFallAt = performance.now();
   if (FLAT() && IMG.castle) {
     const img = (hpFrac < 0.34 && IMG.castleRuined) || (hpFrac < 0.67 && IMG.castleDamaged) || IMG.castle;
-    const h = 132, w = img.width * h / img.height;
-    ctx.drawImage(img, FIELD.x - 6, FIELD.y + 140 - h, w, h);
+    const h = 132, w = img.width * h / img.height, x = FIELD.x - 6, y = FIELD.y + 140 - h;
+    castleDamage(img, x, y, w, h, hpFrac);
     return;
   }
   if (IMG.castle) {
     const h = 132, w = IMG.castle.width * h / IMG.castle.height;
-    ctx.save(); if (hpFrac < 0.34) ctx.filter = "sepia(0.4) saturate(1.4) hue-rotate(-20deg)";
-    ctx.drawImage(IMG.castle, FIELD.x - 6, FIELD.y + 140 - h, w, h); ctx.restore();
+    castleDamage(IMG.castle, FIELD.x - 6, FIELD.y + 140 - h, w, h, hpFrac);
     return;
   }
   const x = FIELD.x - 2, base = FIELD.y + 120;
@@ -2133,6 +2137,79 @@ function drawCastle(hpFrac) {
   // cracks as the castle loses HP
   if (hpFrac < 0.66) { ctx.strokeStyle = OUT; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(x + 24, base - 80); ctx.lineTo(x + 20, base - 70); ctx.lineTo(x + 25, base - 62); ctx.stroke(); }
   if (hpFrac < 0.33) { ctx.beginPath(); ctx.moveTo(x + 5, base - 50); ctx.lineTo(x + 10, base - 58); ctx.lineTo(x + 6, base - 66); ctx.stroke(); }
+}
+
+// A dark silhouette of an image, built once (ctx.filter is missing on older Safari).
+const sootCache = new Map();
+function sootOf(img) {
+  let c = sootCache.get(img);
+  if (!c) { c = document.createElement("canvas"); c.width = img.width; c.height = img.height; const g = c.getContext("2d"); g.drawImage(img, 0, 0); g.globalCompositeOperation = "source-in"; g.fillStyle = "#1a1030"; g.fillRect(0, 0, c.width, c.height); sootCache.set(img, c); }
+  return c;
+}
+function castleDamage(img, x, y, w, h, hpFrac) {
+  const d = Math.max(0, Math.min(1, 1 - hpFrac)), now = performance.now() / 1000, cx = x + w / 2;
+  // Collapse: the tower sinks behind a dust cloud over a second, leaving a pile of rubble.
+  const fall = castleFallAt ? Math.min(1, (performance.now() - castleFallAt) / 1100) : 0;
+  if (fall < 1) {
+    const sink = fall * fall * h * 0.8, tilt = fall * 0.12;
+    ctx.save(); ctx.beginPath(); ctx.rect(x - 20, y - 60, w + 40, h + 60); ctx.clip();
+    ctx.translate(cx, y + h); ctx.rotate(tilt); ctx.translate(-cx, -(y + h) + sink);
+    ctx.drawImage(img, x, y, w, h);
+    ctx.restore();
+    // Soot: a dark copy of the tower over itself, stronger with damage.
+    if (d > 0.1) {
+      ctx.save(); ctx.globalAlpha = Math.min(0.45, d * 0.5); ctx.translate(cx, y + h); ctx.rotate(tilt); ctx.translate(-cx, -(y + h) + sink);
+      ctx.drawImage(sootOf(img), x, y, w, h); ctx.restore();
+    }
+    // Extra cracks, one per 20 % of damage.
+    const cracks = [[0.2, 0.62, 0.30, 0.52, 0.45], [0.4, 0.34, 0.55, 0.42, 0.7], [0.6, 0.70, 0.62, 0.60, 0.8], [0.8, 0.45, 0.20, 0.36, 0.35]];
+    ctx.save(); ctx.strokeStyle = "rgba(26,16,48,0.85)"; ctx.lineWidth = 2; ctx.lineJoin = "round";
+    for (const [at, fx, fy, gx, gy] of cracks) {
+      if (d < at) continue;
+      const ax = x + w * fx, ay = y + h * fy + fall * fall * h * 0.8, bx = x + w * gx, by = y + h * gy + fall * fall * h * 0.8;
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo((ax + bx) / 2 + 5, (ay + by) / 2 - 3); ctx.lineTo(bx, by); ctx.lineTo(bx - 4, by + 9); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  if (fall > 0) {
+    // Rubble pile, rising as the tower sinks.
+    const pile = Math.min(1, fall * 1.4), base = y + h - 2;
+    const stones = [[-0.42, 10, 9], [-0.25, 14, 12], [-0.05, 18, 15], [0.18, 15, 12], [0.36, 11, 10], [-0.15, 9, 22], [0.08, 10, 26], [0.27, 8, 20]];
+    for (const [ox, r, up] of stones) {
+      const sx = cx + ox * w, sy = base - up * pile;
+      poly([sx - r, sy + r * 0.6, sx - r * 0.6, sy - r * 0.5, sx + r * 0.4, sy - r * 0.7, sx + r, sy + r * 0.5], "#a8a6c4", "#1a1030", 2);
+      ctx.fillStyle = "#8a88a8"; ctx.fillRect(sx - r * 0.5, sy + r * 0.1, r, 2);
+    }
+    // Dust cloud.
+    if (fall < 1 || performance.now() - castleFallAt < 2600) {
+      const k = Math.min(1, (performance.now() - castleFallAt) / 2600);
+      ctx.save(); ctx.globalAlpha = 0.55 * (1 - k);
+      for (let i = 0; i < 9; i++) { const a = i / 9 * Math.PI; ellipse(cx + Math.cos(a) * (20 + k * 50), base - 8 - Math.sin(a) * (10 + k * 30), 16 + k * 14, 10 + k * 8, "#d8cfc0"); }
+      ctx.restore();
+    }
+  }
+  // Smoke from 20 % damage, thicker as it grows; still rising from the rubble.
+  if (d > 0.2 && !reduceMotion) {
+    const n = 3 + Math.round(d * 6), top = fall ? y + h - 20 : y + 8;
+    ctx.save();
+    for (let i = 0; i < n; i++) {
+      const ph = (now * 0.32 + i / n) % 1, sx = x + w * (0.3 + 0.4 * ((i * 37) % 10) / 10) + Math.sin(ph * 5 + i) * 6 + ph * 18, sy = top - ph * 70;
+      ctx.globalAlpha = (1 - ph) * (0.25 + d * 0.35); ellipse(sx, sy, 5 + ph * 13, 4 + ph * 10, d > 0.6 ? "#4a4458" : "#8a8498");
+    }
+    ctx.restore();
+  }
+  // Fire below half HP, on the tower and its foot.
+  if (d > 0.5 && !reduceMotion) {
+    const spots = fall ? [[0.35, 0.92], [0.6, 0.9], [0.5, 0.82]] : [[0.3, 0.5], [0.72, 0.36], [0.22, 0.88], [0.8, 0.9]].slice(0, 2 + Math.round((d - 0.5) * 4));
+    for (let i = 0; i < spots.length; i++) {
+      const [fx, fy] = spots[i], fxp = x + w * fx, fyp = y + h * fy + (fall ? 0 : 0), f = 0.8 + 0.25 * Math.sin(now * 13 + i * 2) + 0.15 * Math.sin(now * 21 + i);
+      const fh = 16 * f, fw = 7;
+      ctx.save(); ctx.globalAlpha = 0.95;
+      poly([fxp - fw, fyp, fxp - fw * 0.6, fyp - fh * 0.55, fxp, fyp - fh, fxp + fw * 0.6, fyp - fh * 0.5, fxp + fw, fyp], "#ff7a2a", null);
+      poly([fxp - fw * 0.5, fyp, fxp, fyp - fh * 0.6, fxp + fw * 0.5, fyp], "#ffd84a", null);
+      ctx.restore();
+    }
+  }
 }
 
 // ---------- castle defenders (code-drawn chibis) ----------
@@ -2324,16 +2401,16 @@ function drawOffers(st, shopOpen) {
 function pauseButton(x, y, w, h) {
   button("pause", x, y, w, h, true, (hov) => {
     if (!uiChip("", x, y, w, h, hov)) box(x, y, w, h, hov ? "#2b2448" : "#1a1530", "#3d3360", 3);
-    const cx = x + w / 2, cy = y + h / 2 + (h > 60 ? 8 : 0), bh = Math.min(26, h - 16);
+    const cx = x + w / 2, cy = y + h / 2, bh = Math.min(28, h - 16);
     rrect(cx - 10, cy - bh / 2, 7, bh, 2, "#f2efe6", null); rrect(cx + 3, cy - bh / 2, 7, bh, 2, "#f2efe6", null);
-    if (h > 60) text("PAUSE", cx, y + 10, 11, "#f2efe6", "display", "center", "", w - 4);
   });
 }
 function iconButton(id, x, y, w, h, label, on) {
   button(id, x, y, w, h, true, (hov) => {
     if (!uiChip(on ? "Green" : "", x, y, w, h, hov)) box(x, y, w, h, hov ? "#2b2448" : "#1a1530", on ? "#7fd13b" : "#3d3360", 3);
     // Blender speaker / note icon when available, else the OUI / NON label.
-    if (iconAt((id === "mute" ? "sound" : "music") + (on ? "On" : "Off"), x + w / 2, y + h / 2 + 10, Math.min(40, w - 8))) { text(label, x + w / 2, y + 10, 11, on ? "#f2efe6" : "#8a83a8", "display", "center", "", w - 4); return; }
+    const narrow = w < 60;
+    if (iconAt((id === "mute" ? "sound" : "music") + (on ? "On" : "Off"), x + w / 2, y + h / 2 + (narrow ? 0 : 10), Math.min(40, w - 10))) { if (!narrow) text(label, x + w / 2, y + 10, 11, on ? "#f2efe6" : "#8a83a8", "display", "center", "", w - 4); return; }
     text(label, x + w / 2, y + h / 2 - 24, 11, on ? "#f2efe6" : "#8a83a8", "display", "center");
     text(on ? "OUI" : "NON", x + w / 2, y + h / 2 + 4, 11, on ? "#c8f59a" : "#ff8a80", "display", "center");
   });
@@ -2347,18 +2424,20 @@ function drawTopPortrait() {
   stat("RESTANTS", st ? D.orcs.length + queueShown : 0, 236, "#d9534f");
   stat("COMBO", "×" + (st ? lastCombo : 0), 346, "#f7c948");
   if (canPause()) {
-    iconButton("mute", X + 446, Y + 6, 52, 88, "SON", !muted);
-    iconButton("music", X + 500, Y + 6, 52, 88, "MUS.", musicOn);
-    pauseButton(X + 554, Y + 6, 54, 88);
+    // Three square-ish buttons, icons only, clear of the castle bar (which stops at X + 440).
+    iconButton("mute", X + 452, Y + 6, 50, 88, "SON", !muted);
+    iconButton("music", X + 504, Y + 6, 50, 88, "MUS.", musicOn);
+    pauseButton(X + 556, Y + 6, 50, 88);
   } else {
     iconButton("mute", X + 466, Y + 6, 70, 88, "SON", !muted);
     iconButton("music", X + 538, Y + 6, 70, 88, "MUS.", musicOn);
   }
   const hp = st ? D.castle : 30, max = st ? st.castleMax : 30;
   text("CHÂTEAU " + hp + "/" + max, X + 16, Y + 72, 11, hp <= 10 ? "#ff8a80" : "#a99fcf", "display");
-  if (!uiBar(X + 230, Y + 70, 226, 22, hp / max)) {
-  box(X + 230, Y + 70, 226, 22, "#0d0b16", "#3d3360", 3);
-  ctx.fillStyle = hp <= 10 ? "#ff5f57" : "#d9534f"; ctx.fillRect(X + 233, Y + 73, Math.round(220 * hp / max), 16); }
+  const barW = canPause() ? 210 : 226;
+  if (!uiBar(X + 230, Y + 70, barW, 22, hp / max)) {
+  box(X + 230, Y + 70, barW, 22, "#0d0b16", "#3d3360", 3);
+  ctx.fillStyle = hp <= 10 ? "#ff5f57" : "#d9534f"; ctx.fillRect(X + 233, Y + 73, Math.round((barW - 6) * hp / max), 16); }
 }
 function drawBottomPortrait() {
   const y = P_CTRL_Y, X = PM;
@@ -2788,7 +2867,8 @@ function drawField() {
   ctx.restore();
   uiFrame(FIELD.x, FIELD.y, FIELD.w, FIELD.h, 4);
   // Archers stand on the tower top and may overlap the slot bar, so they are drawn outside the clip.
-  for (let i = 0; i < nArchers; i++) drawArcher(i, nowD);
+  // The archers fall with the tower.
+  if (!castleFallAt || performance.now() - castleFallAt < 250) for (let i = 0; i < nArchers; i++) drawArcher(i, nowD);
   drawArrows();
 }
 let demo = null;
@@ -3213,9 +3293,14 @@ function aimAt(p) {
   // 1.4 board widths. A drag never launches; a short tap on the board does.
   if (touchAim) {
     if (!drag) return;
-    if (Math.abs(p.x - drag.x) > 6) drag.moved = true;
-    const now = performance.now(), dx = p.x - drag.lx, dt = Math.max(1, now - drag.lt);
-    drag.lx = p.x; drag.lt = now;
+    if (drag.ly === undefined) drag.ly = drag.y;
+    if (Math.hypot(p.x - drag.x, p.y - drag.y) > 6) drag.moved = true;
+    const now = performance.now(), mx = p.x - drag.lx, my = p.y - drag.ly, dt = Math.max(1, now - drag.lt);
+    drag.lx = p.x; drag.ly = p.y; drag.lt = now;
+    // Slanted swipes count in full (D23): the step is the finger's whole travel, signed by its
+    // horizontal direction, as long as the move leans sideways (within about 70 degrees of horizontal).
+    // A nearly vertical move keeps only its small sideways part.
+    const len = Math.hypot(mx, my), dx = Math.abs(mx) >= 0.36 * Math.abs(my) ? Math.sign(mx) * len : mx;
     drag.v = drag.v === undefined ? Math.abs(dx) / dt : drag.v * 0.5 + (Math.abs(dx) / dt) * 0.5;   // smoothed speed
     if (drag.moved && dx) setAngle(currentAngle() + dx * aimGain(drag.v) * 1600 / (BOARD.w * 1.4));
     return;
@@ -3233,7 +3318,7 @@ let fingers = 0;
 cv.addEventListener("pointerdown", ev => { ensureAudio(); cv.focus(); touchAim = ev.pointerType !== "mouse";
   if (ev.pointerType === "touch") { fingers++; if (!ev.isPrimary || fingers > 1) { downInBoard = false; return; } } if (ev.pointerType !== "mouse") { try { cv.setPointerCapture(ev.pointerId); } catch (_) {} } const p = toCanvas(ev); const b = hit(p); downInBoard = !b && inBoard(p);
   // A finger aims from anywhere on screen that is not a button (orcs, panels, margins); only a tap on the board drops.
-  if (touchAim && !b && screen === "play") drag = { x: p.x, lx: p.x, lt: performance.now(), moved: false, t: performance.now() };
+  if (touchAim && !b && screen === "play") drag = { x: p.x, y: p.y, lx: p.x, ly: p.y, lt: performance.now(), moved: false, t: performance.now() };
   else if (downInBoard && !touchAim) aimAt(p); });
 cv.addEventListener("pointerup", ev => {
   ensureAudio();
