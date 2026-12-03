@@ -1264,6 +1264,42 @@ function displayFrom(st, prev) {
   };
 }
 
+// ---------- saved run (D22): the run is its seed plus its commands, replayed on resume ----------
+// Online runs are never saved here (the host's log already rebuilds them).
+let saveLog = null, paused = false;
+function saveWrite(st) {
+  try {
+    if (!saveLog || NET.on) return;
+    if (!st || st.phase === 3 || (st.phase === 2 && !st.endless)) { localStorage.removeItem("ps-save"); return; }
+    localStorage.setItem("ps-save", JSON.stringify(Object.assign({}, saveLog, { wave: st.wave, endless: !!st.endless, waves: st.waves })));
+  } catch (_) {}
+}
+function saveCmd(c, st) { if (!saveLog || NET.on) return; saveLog.cmds.push(c); saveWrite(st || readState()); }
+function savedRun() { try { const v = JSON.parse(localStorage.getItem("ps-save") || "null"); return v && v.v === 1 && Array.isArray(v.cmds) ? v : null; } catch (_) { return null; } }
+function applySaved(c) {
+  const f = c.split(".").map(Number);
+  if (c[0] === "t") return wasm.drop_together(f[1], f[2], f[3], f[4]) >= 0;
+  if (c[0] === "d") return wasm.drop_ball(f[1], f[2]) >= 0;
+  if (c[0] === "b") return wasm.buy(Number(c.slice(1))) >= 0;
+  if (c === "r") return wasm.reroll_shop() >= 0;
+  if (c === "l") return wasm.leave_shop() >= 0;
+  if (c === "c") return wasm.continue_endless() >= 0;
+  return false;
+}
+function resumeRun() {
+  const sv = savedRun();
+  if (!sv) return;
+  newGame(sv.players, !!sv.daily, sv.seed, sv.perk);
+  let drops = 0;
+  for (const c of sv.cmds) { if (!applySaved(c)) break; saveLog.cmds.push(c); if (c[0] === "d" || c[0] === "t") drops++; }
+  S = readState(); D = displayFrom(S, null); queueShown = S.queue; dropsShown = drops;
+  waveStat = { crushed: 0, gold: 0, drops: 0 }; waveStart = { crushed: S.crushed, gold: S.gold, drops: dropsShown };
+  banner = { text: S.endless ? "SANS FIN · VAGUE " + S.wave : "VAGUE " + S.wave, sub: "Partie reprise", t: 0, life: 1.8 };
+  saveWrite(S);
+}
+function canPause() { return screen === "play" && S && !NET.on && (S.phase === 0 || S.phase === 1); }
+function setPaused(v) { paused = !!v && canPause(); keyHeld.left = keyHeld.right = false; drag = null; downInBoard = false; }
+
 function newGame(players, isDaily = false, fixedSeed, fixedPerk) {
   daily = isDaily; lastPlayers = players; unlockedNow = []; orcSeen = new Set();
   seed = fixedSeed !== undefined ? fixedSeed >>> 0 : daily ? wasm.daily_seed(today()) : (Date.now() ^ (Math.random() * 1e9)) >>> 0;
@@ -1279,6 +1315,8 @@ function newGame(players, isDaily = false, fixedSeed, fixedPerk) {
   waveStat = { crushed: 0, gold: 0, drops: 0 }; waveStart = { crushed: S.crushed, gold: S.gold, drops: 0 }; endShownAt = 0;
   assistReset();
   boostReset();
+  paused = false;
+  if (!NET.on) { saveLog = { v: 1, seed, players, perk: runPerk, daily, cmds: [] }; saveWrite(S); }
 }
 
 // Coop: everyone aims, locks in (LÂCHER), and all balls drop together once the last player locks.
@@ -1396,7 +1434,7 @@ function lockIn(p = aimer) {
 
 function drop() {
   ensureAudio();
-  if (screen !== "play" || !S || S.phase !== 0) return;
+  if (paused || screen !== "play" || !S || S.phase !== 0) return;
   if (anim) { speed = 4; return; }
   if (NET.on) { NET.lock(); return; }
   if (together()) { lockIn(); return; }
@@ -1405,10 +1443,12 @@ function drop() {
 function fire() {
   const p = S.turn, a = aim[p];
   const r = together() ? wasm.drop_together(aim[0], aim[1], aim[2], aim[3]) : wasm.drop_ball(p, a);
+  const cmd = together() ? "t." + aim.slice(0, 4).join(".") : "d." + p + "." + a;
   ready = [false, false, false, false]; aimer = 0;
   if (r < 0) return;
   dropsShown++; waveStat.drops++;
   const paths = readPath(), events = readEvents(), next = readState();
+  saveCmd(cmd, next);
   // Aim assist bookkeeping: did each player's balls hurt or crush an orc? (defenders not counted)
   const hits = {}; let who = p;
   for (const e of events) {
@@ -1460,6 +1500,7 @@ function buy(i) {
     return;
   }
   S = readState(); D.gold = S.gold; D.castle = S.castle;
+  saveCmd("b" + i, S);
   blip(880, 0.06); blip(1320, 0.1, "square", 0.04);
   const orr = offerRect(row);
   floats.push({ x: orr.x + orr.w / 2, y: orr.y + 10, text: OFFERS[i].name.toUpperCase() + " !", color: "#f7c948", t: 0, life: 1, shop: true });
@@ -1472,6 +1513,7 @@ function reroll() {
   if (NET.on && !NET.applying) { NET.request("r"); return; }
   if (wasm.reroll_shop() < 0) { blip(140, 0.12, "square", 0.05); return; }
   S = readState(); D.gold = S.gold; shopSel = 0;
+  saveCmd("r", S);
   for (let row = 0; row < S.shop.length; row++) { const r = offerRect(row); burstParticles(r.x + r.w / 2, r.y + r.h / 2, "#c9a0ff", 5, 70); }
   arpeggio([7, 12, 16], 0.04, 0.2, 0.04);
 }
@@ -1489,6 +1531,7 @@ function leaveShop() {
   if (NET.on && !NET.applying) { NET.voteNext(); return; }
   if (wasm.leave_shop() < 0) return;
   const prev = D; S = readState(); D = displayFrom(S, prev);
+  saveCmd("l", S);
   party = null; coins = []; waveStat = { crushed: 0, gold: 0, drops: 0 }; waveStart = { crushed: S.crushed, gold: S.gold, drops: dropsShown };
   floats = floats.filter(f => !f.shop);
   queueShown = S.queue;
@@ -2225,7 +2268,26 @@ function draw() {
     if (banner.sub) text(banner.sub, BOARD.x + 306, by + 58, 17, "#d7d1f0", "body", "center");
     ctx.globalAlpha = 1;
   }
+  if (paused) { buttons = []; drawPause(); }
   if (splash) { drawSplash(); buttons = []; }
+}
+function drawPause() {
+  ctx.fillStyle = "rgba(13,11,22,0.86)"; ctx.fillRect(0, 0, W, H);
+  const cx = BOARD.x + BOARD.w / 2, bw = portrait ? 420 : 320, bh = portrait ? 74 : 56, gap = portrait ? 18 : 14;
+  const top = BOARD.y + (portrait ? 150 : 110);
+  text("PAUSE", cx, top, 44, "#f7c948", "display", "center");
+  text((S.endless ? "Sans fin · vague " : "Vague ") + S.wave + (S.endless ? "" : " / " + S.waves) + " · château " + D.castle + " / " + S.castleMax + " PV", cx, top + 62, 17, "#d7d1f0", "body", "center", "", BOARD.w - 40);
+  const rows = [["unpause", "REPRENDRE", "Red"], ["restart", "RECOMMENCER", "Purple"], ["quit", "MENU PRINCIPAL", "Stone"]];
+  rows.forEach(([id, label, look], i) => {
+    const x = cx - bw / 2, y = top + 110 + i * (bh + gap);
+    button(id, x, y, bw, bh, true, (hov) => {
+      if (!uiButton(look, x, y, bw, bh, hov, { lip: i === 0 })) box(x, y, bw, bh, hov ? "#3a2f63" : i === 0 ? "#d9534f" : "#241d3a", "#f7c948", 3);
+      text(label, cx, y + bh / 2 - 11, portrait ? 24 : 20, i === 2 ? "#f2efe6" : "#fff", "display", "center");
+    });
+  });
+  const ny = top + 110 + 3 * (bh + gap) + 6;
+  text("Ta partie est sauvegardée : MENU PRINCIPAL puis REPRENDRE pour la retrouver.", cx, ny, 14, "#a99fcf", "body", "center", "", BOARD.w - 40);
+  if (!touchAim) text("Échap : reprendre", cx, ny + 26, 13, "#8a83a8", "body", "center");
 }
 
 function drawOffers(st, shopOpen) {
@@ -2258,11 +2320,20 @@ function drawOffers(st, shopOpen) {
 }
 
 // ---------- portrait panels (phones) ----------
+// Pause: two bars, PAUSE under them; opens REPRENDRE / RECOMMENCER / MENU PRINCIPAL.
+function pauseButton(x, y, w, h) {
+  button("pause", x, y, w, h, true, (hov) => {
+    if (!uiChip("", x, y, w, h, hov)) box(x, y, w, h, hov ? "#2b2448" : "#1a1530", "#3d3360", 3);
+    const cx = x + w / 2, cy = y + h / 2 + (h > 60 ? 8 : 0), bh = Math.min(26, h - 16);
+    rrect(cx - 10, cy - bh / 2, 7, bh, 2, "#f2efe6", null); rrect(cx + 3, cy - bh / 2, 7, bh, 2, "#f2efe6", null);
+    if (h > 60) text("PAUSE", cx, y + 10, 11, "#f2efe6", "display", "center", "", w - 4);
+  });
+}
 function iconButton(id, x, y, w, h, label, on) {
   button(id, x, y, w, h, true, (hov) => {
     if (!uiChip(on ? "Green" : "", x, y, w, h, hov)) box(x, y, w, h, hov ? "#2b2448" : "#1a1530", on ? "#7fd13b" : "#3d3360", 3);
     // Blender speaker / note icon when available, else the OUI / NON label.
-    if (iconAt((id === "mute" ? "sound" : "music") + (on ? "On" : "Off"), x + w / 2, y + h / 2 + 10, 40)) { text(label, x + w / 2, y + 10, 11, on ? "#f2efe6" : "#8a83a8", "display", "center"); return; }
+    if (iconAt((id === "mute" ? "sound" : "music") + (on ? "On" : "Off"), x + w / 2, y + h / 2 + 10, Math.min(40, w - 8))) { text(label, x + w / 2, y + 10, 11, on ? "#f2efe6" : "#8a83a8", "display", "center", "", w - 4); return; }
     text(label, x + w / 2, y + h / 2 - 24, 11, on ? "#f2efe6" : "#8a83a8", "display", "center");
     text(on ? "OUI" : "NON", x + w / 2, y + h / 2 + 4, 11, on ? "#c8f59a" : "#ff8a80", "display", "center");
   });
@@ -2275,8 +2346,14 @@ function drawTopPortrait() {
   text("OR", X + 146, Y + 10, 11, "#a99fcf", "display"); goldStat(st, X + 146, Y + 14, 28, true);
   stat("RESTANTS", st ? D.orcs.length + queueShown : 0, 236, "#d9534f");
   stat("COMBO", "×" + (st ? lastCombo : 0), 346, "#f7c948");
-  iconButton("mute", X + 466, Y + 6, 70, 88, "SON", !muted);
-  iconButton("music", X + 538, Y + 6, 70, 88, "MUS.", musicOn);
+  if (canPause()) {
+    iconButton("mute", X + 446, Y + 6, 52, 88, "SON", !muted);
+    iconButton("music", X + 500, Y + 6, 52, 88, "MUS.", musicOn);
+    pauseButton(X + 554, Y + 6, 54, 88);
+  } else {
+    iconButton("mute", X + 466, Y + 6, 70, 88, "SON", !muted);
+    iconButton("music", X + 538, Y + 6, 70, 88, "MUS.", musicOn);
+  }
   const hp = st ? D.castle : 30, max = st ? st.castleMax : 30;
   text("CHÂTEAU " + hp + "/" + max, X + 16, Y + 72, 11, hp <= 10 ? "#ff8a80" : "#a99fcf", "display");
   if (!uiBar(X + 230, Y + 70, 226, 22, hp / max)) {
@@ -2308,7 +2385,7 @@ function drawBottomPortrait() {
     text("Glisse : viser · Touche : tirer", X + 14, y + 44, 13, "#d7d1f0");
   }
   const can = screen === "play" && S.phase === 0;
-  const label = screen !== "play" ? "JOUER" : anim ? "ACCÉLÉRER" : S.phase === 0 ? lacherLabel() : S.phase === 1 ? "VAGUE SUIVANTE" : "REJOUER";
+  const label = screen !== "play" ? (!NET.on && savedRun() ? "REPRENDRE" : "JOUER") : anim ? "ACCÉLÉRER" : S.phase === 0 ? lacherLabel() : S.phase === 1 ? "VAGUE SUIVANTE" : "REJOUER";
   const bx = X + 312;
   button("drop", bx, y, 300, P_CTRL_H, true, (hov) => {
     if (!uiButton("Red", bx, y, 300, P_CTRL_H, hov, { lip: true })) {
@@ -2767,9 +2844,14 @@ function drawRight() {
     text("Espace ou clic : lâcher la bille.", x + 18, y + 58, 14, "#d7d1f0");
   }
   // Sound toggle.
-  if (Object.keys(ASSETS3D).length) button("art", x, 552, w, 30, true, (hov) => {
-    uiButton("Stone", x, 552, w, 28, hov);
-    text("STYLE : " + (FLAT() ? "3D FLAT" : "PIXEL") + (touchAim ? "" : " (G)"), x + w / 2, 558, 12, hov ? "#f2efe6" : "#a99fcf", "display", "center");
+  const aw = canPause() ? w / 2 : w;
+  if (Object.keys(ASSETS3D).length) button("art", x, 552, aw, 30, true, (hov) => {
+    uiButton("Stone", x, 552, aw - (aw < w ? 4 : 0), 28, hov);
+    text("STYLE : " + (FLAT() ? "3D FLAT" : "PIXEL") + (touchAim ? "" : " (G)"), x + aw / 2, 558, 12, hov ? "#f2efe6" : "#a99fcf", "display", "center", "", aw - 10);
+  });
+  if (canPause()) button("pause", x + w / 2, 552, w / 2, 30, true, (hov) => {
+    uiButton("Stone", x + w / 2 + 4, 552, w / 2 - 4, 28, hov);
+    text("PAUSE" + (touchAim ? "" : " (ÉCHAP)"), x + w * 3 / 4, 558, 12, hov ? "#f2efe6" : "#a99fcf", "display", "center", "", w / 2 - 10);
   });
   button("mute", x, 588 - 2, w / 2, 30, true, (hov) => {
     uiButton("Stone", x, 586, w / 2 - 4, 30, hov);
@@ -2781,7 +2863,7 @@ function drawRight() {
   });
   // Drop button.
   const can = screen === "play" && S.phase === 0;
-  const label = screen !== "play" ? "JOUER" : anim ? "ACCÉLÉRER" : S.phase === 0 ? lacherLabel() : S.phase === 1 ? "VAGUE SUIVANTE" : "REJOUER";
+  const label = screen !== "play" ? (!NET.on && savedRun() ? "REPRENDRE" : "JOUER") : anim ? "ACCÉLÉRER" : S.phase === 0 ? lacherLabel() : S.phase === 1 ? "VAGUE SUIVANTE" : "REJOUER";
   button("drop", x, 626, w, 64, true, (hov) => {
     if (!uiButton("Red", x, 626, w, 64, hov, { lip: true })) {
     ctx.fillStyle = "#7a2622"; ctx.fillRect(x, 632, w, 64);
@@ -2855,6 +2937,27 @@ function drawTitle() {
   // Play, and the daily challenge.
   const by = yy + 2, bw2 = portrait ? Math.floor((inner - 16) / 2) - 14 : 236, bh2 = portrait ? 76 : 54, gap2 = 16;
   const lx = cx - bw2 - gap2 / 2, rx = cx + gap2 / 2;
+  const sv = NET.on ? null : savedRun();
+  if (sv) {
+    // A saved run: three buttons, REPRENDRE first.
+    const tw = 2 * bw2 + gap2, g3 = 10, w3 = Math.floor((tw - 2 * g3) / 3), xs = [lx, lx + w3 + g3, lx + 2 * (w3 + g3)];
+    button("resume", xs[0], by, w3, bh2, true, (hov) => {
+      if (!uiButton("Gold", xs[0], by, w3, bh2, hov, { lip: true })) box(xs[0], by, w3, bh2, hov ? "#ffe27a" : "#f7c948", "#2b2233");
+      text("REPRENDRE", xs[0] + w3 / 2, by + 8, portrait ? 17 : 16, "#2a1a08", "display", "center", "", w3 - 8);
+      text((sv.endless ? "sans fin · vague " : "vague ") + sv.wave + (sv.players > 1 ? " · " + sv.players + " joueurs" : ""), xs[0] + w3 / 2, by + bh2 - 22, 13, "#5a3a00", "body", "center", "", w3 - 8);
+    });
+    button("play", xs[1], by, w3, bh2, true, (hov) => {
+      if (!uiButton("Red", xs[1], by, w3, bh2, hov, { lip: true })) box(xs[1], by, w3, bh2, hov ? "#e86a65" : "#d9534f", "#2b2233");
+      text("NOUVELLE", xs[1] + w3 / 2, by + 8, portrait ? 17 : 16, "#fff", "display", "center", "", w3 - 8);
+      text("partie", xs[1] + w3 / 2, by + bh2 - 22, 13, "#ffe0e0", "body", "center", "", w3 - 8);
+    });
+    button("daily", xs[2], by, w3, bh2, true, (hov) => {
+      if (!uiButton("Purple", xs[2], by, w3, bh2, hov, { lip: true })) box(xs[2], by, w3, bh2, hov ? "#c45aa6" : "#a8458e", "#2b2233");
+      text("DÉFI DU JOUR", xs[2] + w3 / 2, by + 8, portrait ? 17 : 16, "#fff", "display", "center", "", w3 - 8);
+      const sub = dailyPlayedToday() ? "meilleur : " + (dailyBest.won ? "victoire" : "vague " + dailyBest.wave) : "plateau du jour";
+      text(sub, xs[2] + w3 / 2, by + bh2 - 22, 13, "#ffe0f5", "body", "center", "", w3 - 8);
+    });
+  } else {
   button("play", lx, by, bw2, bh2, true, (hov) => {
     if (!uiButton("Red", lx, by, bw2, bh2, hov, { lip: true })) {
     ctx.fillStyle = "#7a2622"; ctx.fillRect(lx, by + 6, bw2, bh2);
@@ -2869,6 +2972,7 @@ function drawTitle() {
     const sub = dailyPlayedToday() ? "ton meilleur : " + (dailyBest.won ? "victoire" : "vague " + dailyBest.wave) : portrait ? "plateau du jour" : "nouveau plateau aujourd'hui";
     text(sub, rx + bw2 / 2, by + bh2 - 22, 13, "#ffe0f5", "body", "center");
   });
+  }
   // Online: one phone per player, under the two buttons.
   let hintY = by + bh2 + 14;
   if (NET.avail) {
@@ -2881,7 +2985,7 @@ function drawTitle() {
     });
     hintY = oy + oh + 12;
   }
-  if (!portrait) text(touchAim ? "Plus grand en tenant le téléphone en portrait." : "Entrée : jouer · D : défi du jour · 1 à 4 : joueurs", cx, hintY, 13, "#a99fcf", "body", "center");
+  if (!portrait) text(touchAim ? "Plus grand en tenant le téléphone en portrait." : (sv ? "Entrée : reprendre · N : nouvelle partie" : "Entrée : jouer") + " · D : défi du jour · 1 à 4 : joueurs", cx, hintY, 13, "#a99fcf", "body", "center");
 }
 
 function drawShopPortrait() {
@@ -2969,7 +3073,8 @@ function drawEnd() {
 function canContinue() { return S && S.phase === 2 && !S.endless && !NET.on; }
 function continueEndless() {
   if (!canContinue() || !endReady() || wasm.continue_endless() < 0) return;
-  const prev = D; S = readState(); D = displayFrom(S, prev); endShownAt = 0; party = null; shopSel = 0;
+  const prev = D; S = readState(); D = displayFrom(S, prev);
+  saveCmd("c", S); endShownAt = 0; party = null; shopSel = 0;
   banner = { text: "SANS FIN", sub: "Les vagues ne s'arrêtent plus · tout peut monter au max", t: 0, life: 2.4 };
   arpeggio([0, 4, 7, 12], 0.07, 0.3, 0.05);
 }
@@ -3009,6 +3114,7 @@ function frame(now) {
 }
 function frameBody(now) {
   const rdt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (paused) { if (!canPause()) paused = false; else { pollPads(rdt); draw(); requestAnimationFrame(frame); return; } }
   pollPads(rdt);
   if (keyHeld.left || keyHeld.right) setAngle(currentAngleSafe() + (keyHeld.right ? 1 : -1) * rdt * (keyHeld.fast ? 400 : 150));
   // Hit stop freezes the world for a few frames on big impacts; the near miss toward the x5 slot plays slowly.
@@ -3100,7 +3206,7 @@ function hit(p) {
 }
 let touchAim = false;
 function aimAt(p) {
-  if (screen !== "play" || S.phase !== 0 || anim) return;
+  if (paused || screen !== "play" || S.phase !== 0 || anim) return;
   const l = S.launchers[activeAimer()];
   // Touch: relative drag with pointer acceleration. A slow finger aims finely (about 0.15x the
   // base rate), a fast swipe sweeps wide (up to 2.2x); the base rate covers the full range in about
@@ -3135,6 +3241,7 @@ cv.addEventListener("pointerup", ev => {
   if (ev.pointerType === "touch") { fingers = Math.max(0, fingers - 1); if (!ev.isPrimary) return; }
   const p = toCanvas(ev); const b = hit(p);
   if (ev.pointerType !== "mouse") hover = null;
+  if (paused) { if (b && b.enabled) press(b.id); downInBoard = false; drag = null; return; }
   if (party && !(b && (b.id === "mute" || b.id === "music"))) { skipParty(); downInBoard = false; return; }
   if (b && !(drag && drag.moved)) { if (b.enabled) press(b.id); }
   else if (!b && downInBoard && inBoard(p) && screen === "play") {
@@ -3146,6 +3253,11 @@ cv.addEventListener("pointerup", ev => {
 function press(id) {
   if (id === "art") { toggleArt(); return; }
   ensureAudio();
+  if (id === "pause") { setPaused(true); blip(300, 0.06); return; }
+  if (id === "unpause") { setPaused(false); blip(500, 0.06); return; }
+  if (id === "restart") { paused = false; newGame(lastPlayers, daily); dropsShown = 0; return; }
+  if (id === "quit") { paused = false; party = null; anim = null; screen = "title"; return; }
+  if (id === "resume") { resumeRun(); return; }
   if (id === "mute") { muted = !muted; return; }
   if (id === "music") { toggleMusic(); return; }
   if (party) { skipParty(); return; }
@@ -3163,7 +3275,7 @@ function press(id) {
   if (id === "reroll") { reroll(); return; }
   if (id === "assist") { assistSnap(); return; }
   if (id === "drop") {
-    if (screen !== "play") { newGame(titlePlayers); dropsShown = 0; }
+    if (screen !== "play") { if (!NET.on && savedRun()) resumeRun(); else { newGame(titlePlayers); dropsShown = 0; } }
     else if (S.phase === 0) drop();
     else if (S.phase === 1) leaveShop();
     else if (!anim) press("again");
@@ -3180,6 +3292,8 @@ window.addEventListener("keydown", ev => {
   if (k === "b" || k === "B") { toggleMusic(); return; }
   if (k === "g" || k === "G") { toggleArt(); return; }
   if ((k === "a" || k === "A") && screen === "play" && assistOn(activeAimer())) { assistSnap(); return; }
+  if (paused) { if (k === "Escape" || k === "Enter" || k === " " || k === "p" || k === "P") press("unpause"); return; }
+  if ((k === "Escape" || k === "p" || k === "P") && canPause()) { press("pause"); return; }
   if (party) { skipParty(); return; }
   if (screen === "lobby") { if (k === "Escape") press("netback"); else if (k === "Enter") press(NET.host ? "netstart" : NET.state.table ? "" : "nethost"); return; }
   if (screen === "title") {
@@ -3189,7 +3303,8 @@ window.addEventListener("keydown", ev => {
     else if (k === "ArrowUp") cyclePerk(-1);
     else if (k === "ArrowDown") cyclePerk(1);
     else if (k === "d" || k === "D") press("daily");
-    else if (k === "Enter" || k === " ") press("play");
+    else if (k === "n" || k === "N") press("play");
+    else if (k === "Enter" || k === " ") press(savedRun() ? "resume" : "play");
     return;
   }
   if (S.phase === 0) {
@@ -3224,6 +3339,8 @@ function pollPads(dt) {
     if (splash) { if (now.some((b, i) => b && !prev[i])) leaveSplash(); return; }
     // With several pads, pad n plays player n; with one pad, it plays every turn.
     const mine = pads.length === 1 || !S || screen !== "play" || idx === (together() ? idx : S.turn);
+    if (paused) { if (pressed(0) || pressed(9) || pressed(8) || pressed(1)) press("unpause"); return; }
+    if (pressed(8) && canPause()) { press("pause"); return; }
     if (screen === "title") {
       if (pressed(14)) titlePlayers = Math.max(1, titlePlayers - 1);
       if (pressed(15)) titlePlayers = Math.min(4, titlePlayers + 1);
@@ -3714,7 +3831,7 @@ async function boot() {
     if (!perkUnlocked(titlePerk)) titlePerk = 0;
     wasm.new_game(1, 1); S = readState(); D = displayFrom(S, null); queueShown = S.queue;
     document.getElementById("loading").hidden = true;
-    window.__ps = { net: NET, frameErrors: () => frameErrors, audioState: () => (audio ? audio.state : "none"), aim: () => currentAngleSafe(), press, profile: () => prof, perk: () => titlePerk, unlocked: () => unlockedNow, state: () => S, disp: () => D, continueEndless: () => continueEndless(), anim: () => anim, party: () => party, assist: () => assist, assistHint: p => assistHint(p), assistSnap: () => assistSnap(), buttons: () => buttons, aimBy: d => setAngle(currentAngleSafe() + d), setAngle: a => { aim[activeAimer()] = a; }, ready: () => ready, screen: () => screen, splash: () => splash,
+    window.__ps = { net: NET, paused: () => paused, saved: () => savedRun(), hash: () => wasm.state_hash_lo(), frameErrors: () => frameErrors, audioState: () => (audio ? audio.state : "none"), aim: () => currentAngleSafe(), press, profile: () => prof, perk: () => titlePerk, unlocked: () => unlockedNow, state: () => S, disp: () => D, continueEndless: () => continueEndless(), anim: () => anim, party: () => party, assist: () => assist, assistHint: p => assistHint(p), assistSnap: () => assistSnap(), buttons: () => buttons, aimBy: d => setAngle(currentAngleSafe() + d), setAngle: a => { aim[activeAimer()] = a; }, ready: () => ready, screen: () => screen, splash: () => splash,
       // Test hook: plays every one-shot animation at once, for frame-by-frame review.
       demoAnims: () => {
         for (let k = 0; k < 4; k++) attackers.push({ o: { id: k, kind: k, dx: FIELD.x + 60 + k * 70 }, t: 0 });
