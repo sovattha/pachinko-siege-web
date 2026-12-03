@@ -937,9 +937,29 @@ function readPreview(player, angle, full = false) {
 
 // ---------- sound (tiny synth, starts on first input) ----------
 let audio = null, muted = false;
-function ensureAudio() { if (!audio) { try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch (_) { audio = null; } } if (audio && audio.state === "suspended") audio.resume(); if (audio) startMusic(); }
-// iOS: play Web Audio even when the ring/silent switch is on silent (Safari 17+).
-try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (_) {}
+try { muted = localStorage.getItem("ps-sound") === "0"; } catch (_) {}
+// The game only takes the phone's audio over (iOS session "playback" plus a silent looping <audio>,
+// which plays through the silent switch but stops a video in another app) while the music is on (D24).
+// Sound effects alone use the "ambient" session, which mixes with other apps; with the sound off
+// (which also silences the music) the game holds no audio at all.
+function audioWanted() { return !muted; }
+function wantsPlayback() { return !muted && musicOn; }
+function setSession(type) { try { if (navigator.audioSession && navigator.audioSession.type !== type) navigator.audioSession.type = type; } catch (_) {} }
+function applyAudioPolicy() {
+  const on = audioWanted() && !document.hidden, loud = on && wantsPlayback();
+  setSession(loud ? "playback" : "ambient");
+  if (keepAlive) { if (loud) { if (keepAlive.paused) { const pr = keepAlive.play(); if (pr) pr.catch(() => {}); } } else try { keepAlive.pause(); } catch (_) {} }
+  if (!audio) return;
+  if (on) { if (audio.state !== "running") audio.resume().catch(() => {}); }
+  else if (audio.state === "running") audio.suspend().catch(() => {});
+}
+function ensureAudio() {
+  if (!audioWanted()) return;
+  if (!audio) { try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch (_) { audio = null; } }
+  if (audio && audio.state === "suspended" && !document.hidden) audio.resume();
+  if (audio) startMusic();
+}
+function toggleSound() { muted = !muted; try { localStorage.setItem("ps-sound", muted ? "0" : "1"); } catch (_) {} if (!muted) { unlocked = false; unlockAudio(); } applyAudioPolicy(); }
 // iOS unlock, on the first touchend or click: resume the context, play a silent buffer, and start a
 // looping silent <audio> element so the page's audio session counts as media playback (not muted by
 // the silent switch, also inside embedded web views).
@@ -952,16 +972,20 @@ function silentWavUrl() {
   return URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
 }
 function unlockAudio() {
-  if (document.hidden) return;
+  if (document.hidden || !audioWanted()) return;
+  // iOS: play Web Audio even when the ring/silent switch is on silent (Safari 17+), only with the music on.
+  setSession(wantsPlayback() ? "playback" : "ambient");
   ensureAudio();
   if (!audio) return;
   if (audio.state !== "running") audio.resume().catch(() => {});
   if (unlocked) return;
   try { const b = audio.createBuffer(1, 1, 22050), src = audio.createBufferSource(); src.buffer = b; src.connect(audio.destination); src.start(0); } catch (_) {}
   try {
-    keepAlive = document.createElement("audio"); keepAlive.setAttribute("x-webkit-airplay", "deny"); keepAlive.setAttribute("playsinline", "");
-    keepAlive.loop = true; keepAlive.preload = "auto"; keepAlive.src = silentWavUrl();
-    const pr = keepAlive.play(); if (pr) pr.catch(() => {});
+    if (!keepAlive) {
+      keepAlive = document.createElement("audio"); keepAlive.setAttribute("x-webkit-airplay", "deny"); keepAlive.setAttribute("playsinline", "");
+      keepAlive.loop = true; keepAlive.preload = "auto"; keepAlive.src = silentWavUrl();
+    }
+    if (wantsPlayback()) { const pr = keepAlive.play(); if (pr) pr.catch(() => {}); }
   } catch (_) {}
   unlocked = true;
 }
@@ -974,12 +998,12 @@ function pauseForBackground() {
   pausedHidden = true;
   if (audio && audio.state === "running") audio.suspend().catch(() => {});
   if (keepAlive) try { keepAlive.pause(); } catch (_) {}
+  setSession("ambient");
 }
 function resumeFromBackground() {
   if (!pausedHidden) return;
   pausedHidden = false;
-  if (audio && audio.state !== "running") audio.resume().catch(() => {});
-  if (keepAlive) { const pr = keepAlive.play(); if (pr) pr.catch(() => {}); }
+  applyAudioPolicy();
   if (audio) musicNext = Math.max(musicNext, audio.currentTime + 0.1);
 }
 document.addEventListener("visibilitychange", () => { if (document.hidden) pauseForBackground(); else resumeFromBackground(); });
@@ -1058,7 +1082,7 @@ function scheduleMusic() {
     musicNext += EIGHTH; musicStep++;
   }
 }
-function toggleMusic() { musicOn = !musicOn; try { localStorage.setItem("ps-music", musicOn ? "1" : "0"); } catch (_) {} }
+function toggleMusic() { musicOn = !musicOn; try { localStorage.setItem("ps-music", musicOn ? "1" : "0"); } catch (_) {} if (musicOn) { unlocked = false; unlockAudio(); } applyAudioPolicy(); }
 
 // ---------- game state ----------
 let S = null;          // authoritative state from the domain
@@ -2252,6 +2276,40 @@ function drawArcher(i, now) {
   ctx.restore();
   if (defenderJoy > 0) { ctx.fillStyle = "#f7c948"; ctx.fillRect(p.x - 1, foot - 44 - jump * 0.5, 2, 2); }
 }
+// The tower fell: the archers leap from the walls and everyone runs off to the left (D23).
+function drawFleeing(now, nArchers) {
+  const ft = (performance.now() - castleFallAt) / 1000, ground = GATE.foot, speed = 75;
+  ctx.save(); ctx.beginPath(); ctx.rect(FIELD.x, FIELD.y - 80, FIELD.w, FIELD.h + 80); ctx.clip();
+  const runner = (kind, x, foot, t) => {
+    const bob = reduceMotion ? 0 : Math.abs(Math.sin(t * 16)) * 4;
+    ellipse(x, ground + 1, 9, 3, "rgba(0,0,0,0.25)");
+    ctx.save(); ctx.translate(x, 0); ctx.scale(-1, 1); ctx.translate(-x, 0);
+    if (kind === "sword") {
+      const st = STRIP.swordsmanIdle;
+      if (st) { const h = 56 * 128 / 92; stripFrame(st, Math.floor(t * 12), x, foot - bob + (h - 56) / 2, h); }
+      else if (IMG.swordsman) { const h = 56, w = IMG.swordsman.width * h / IMG.swordsman.height; ctx.drawImage(IMG.swordsman, x - w / 2, foot - bob - h, w, h); }
+      else defenderBody(x, foot - bob, "#b8433a", "#c0c4d8", 1.5);
+    } else {
+      const st = STRIP.archerIdle;
+      if (st) stripFrame(st, Math.floor(t * 12), x, foot - bob, 44);
+      else if (IMG.archer) { const h = 44, w = IMG.archer.width * h / IMG.archer.height; ctx.drawImage(IMG.archer, x - w / 2, foot - bob - h, w, h); }
+      else defenderBody(x, foot - bob, "#3a7bd5", "#2b5aa0", 1.1);
+    }
+    ctx.restore();
+    // A little panic: sweat drops.
+    if (!reduceMotion && Math.floor(t * 6) % 2 === 0) { ctx.fillStyle = "#bfefff"; ctx.fillRect(x + 6, foot - (kind === "sword" ? 60 : 46) - bob, 3, 4); }
+  };
+  for (let i = 0; i < nArchers; i++) {
+    const p = archerPos(i), t = ft - i * 0.12;
+    if (t < 0) continue;
+    const jump = 0.45, landX = p.x + 6;
+    if (t < jump) { const k = t / jump; runner("bow", p.x + (landX - p.x) * k, p.y + (ground - p.y) * k - Math.sin(k * Math.PI) * 24, t); }
+    else runner("bow", landX - (t - jump) * speed, ground, t);
+  }
+  const ts = ft - 0.15;
+  runner("sword", ts < 0 ? GATE.x : GATE.x - ts * speed * 1.1, ground, Math.max(0, ts));
+  ctx.restore();
+}
 function drawSwordsman(now) {
   const jump = defenderJoy > 0 && !reduceMotion ? Math.abs(Math.sin(now * 8)) * 7 : 0;
   const foot = GATE.foot - jump;
@@ -2857,7 +2915,7 @@ function drawField() {
   }
   for (const k of dusts) if (STRIP.wallDust) stripFrame(STRIP.wallDust, Math.floor(k.t * STRIP.wallDust.fps), k.x, k.y + 30, 60);
   fxDraw("field");
-  drawSwordsman(nowD);
+  if (castleFallAt) drawFleeing(nowD, nArchers); else drawSwordsman(nowD);
   Weather.drawFront(ctx, FIELD);
   // Falling ball onto the field.
   if (anim && anim.stage === "fall") {
@@ -2867,8 +2925,8 @@ function drawField() {
   ctx.restore();
   uiFrame(FIELD.x, FIELD.y, FIELD.w, FIELD.h, 4);
   // Archers stand on the tower top and may overlap the slot bar, so they are drawn outside the clip.
-  // The archers fall with the tower.
-  if (!castleFallAt || performance.now() - castleFallAt < 250) for (let i = 0; i < nArchers; i++) drawArcher(i, nowD);
+  // When the tower falls the archers jump off and flee with the swordsman (drawFleeing).
+  if (!castleFallAt) for (let i = 0; i < nArchers; i++) drawArcher(i, nowD);
   drawArrows();
 }
 let demo = null;
@@ -3343,7 +3401,7 @@ function press(id) {
   if (id === "restart") { paused = false; newGame(lastPlayers, daily); dropsShown = 0; return; }
   if (id === "quit") { paused = false; party = null; anim = null; screen = "title"; return; }
   if (id === "resume") { resumeRun(); return; }
-  if (id === "mute") { muted = !muted; return; }
+  if (id === "mute") { toggleSound(); return; }
   if (id === "music") { toggleMusic(); return; }
   if (party) { skipParty(); return; }
   if (id.startsWith("players")) { titlePlayers = Number(id.slice(7)); blip(500 + titlePlayers * 80, 0.06); return; }
@@ -3373,7 +3431,7 @@ window.addEventListener("keydown", ev => {
   ensureAudio();
   if (splash) { if (!ev.repeat) leaveSplash(); return; }
   keyHeld.fast = ev.shiftKey;
-  if (k === "m" || k === "M") { muted = !muted; return; }
+  if (k === "m" || k === "M") { toggleSound(); return; }
   if (k === "b" || k === "B") { toggleMusic(); return; }
   if (k === "g" || k === "G") { toggleArt(); return; }
   if ((k === "a" || k === "A") && screen === "play" && assistOn(activeAimer())) { assistSnap(); return; }
@@ -3916,7 +3974,7 @@ async function boot() {
     if (!perkUnlocked(titlePerk)) titlePerk = 0;
     wasm.new_game(1, 1); S = readState(); D = displayFrom(S, null); queueShown = S.queue;
     document.getElementById("loading").hidden = true;
-    window.__ps = { net: NET, paused: () => paused, saved: () => savedRun(), hash: () => wasm.state_hash_lo(), frameErrors: () => frameErrors, audioState: () => (audio ? audio.state : "none"), aim: () => currentAngleSafe(), press, profile: () => prof, perk: () => titlePerk, unlocked: () => unlockedNow, state: () => S, disp: () => D, continueEndless: () => continueEndless(), anim: () => anim, party: () => party, assist: () => assist, assistHint: p => assistHint(p), assistSnap: () => assistSnap(), buttons: () => buttons, aimBy: d => setAngle(currentAngleSafe() + d), setAngle: a => { aim[activeAimer()] = a; }, ready: () => ready, screen: () => screen, splash: () => splash,
+    window.__ps = { net: NET, audioInfo: () => ({ state: audio ? audio.state : "none", session: navigator.audioSession ? navigator.audioSession.type : "", keep: !!keepAlive && !keepAlive.paused }), paused: () => paused, saved: () => savedRun(), hash: () => wasm.state_hash_lo(), frameErrors: () => frameErrors, audioState: () => (audio ? audio.state : "none"), aim: () => currentAngleSafe(), press, profile: () => prof, perk: () => titlePerk, unlocked: () => unlockedNow, state: () => S, disp: () => D, continueEndless: () => continueEndless(), anim: () => anim, party: () => party, assist: () => assist, assistHint: p => assistHint(p), assistSnap: () => assistSnap(), buttons: () => buttons, aimBy: d => setAngle(currentAngleSafe() + d), setAngle: a => { aim[activeAimer()] = a; }, ready: () => ready, screen: () => screen, splash: () => splash,
       // Test hook: plays every one-shot animation at once, for frame-by-frame review.
       demoAnims: () => {
         for (let k = 0; k < 4; k++) attackers.push({ o: { id: k, kind: k, dx: FIELD.x + 60 + k * 70 }, t: 0 });
