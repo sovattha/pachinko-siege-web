@@ -1430,6 +1430,7 @@ function canPause() { return screen === "play" && S && !NET.on && (S.phase === 0
 function setPaused(v) { paused = !!v && canPause(); keyHeld.left = keyHeld.right = false; drag = null; downInBoard = false; }
 
 function newGame(players, isDaily = false, fixedSeed, fixedPerk) {
+  shuffleTips();
   daily = isDaily; lastPlayers = players; unlockedNow = []; orcSeen = new Set();
   seed = fixedSeed !== undefined ? fixedSeed >>> 0 : daily ? wasm.daily_seed(today()) : (Date.now() ^ (Math.random() * 1e9)) >>> 0;
   // The daily board is the same start for everyone: no perk. Online, the host's perk is in the log.
@@ -3210,13 +3211,25 @@ const TIPS = [
   "Achète Multi-billes et Bille lourde d'abord, Réparation seulement quand le château est bas. Les prix montent à chaque achat : mieux vaut deux améliorations fortes que plein de petites.",
   "Tue d'abord le tambour (toute la horde avance plus vite) et l'ogre (il frappe fort le mur). Ensuite, clou d'ogre = or, porte-bouclier = réparation, troll = gel de l'orc de tête.",
   "Visée fine : pose le doigt un instant avant de glisser, la visée devient lente et précise, sur le plateau comme sur le panneau.",
+  "Le clou rose scintillant est le clou chanceux : touche-le pour de l'or, parfois un gros lot ou un bonus de 2 lancers.",
+  "Le clou du sapeur explose et abîme les clous-orcs voisins : fais rebondir la bille dans un groupe de clous-orcs.",
+  "Le clou du chamane divise la bille en deux. Avec le Totem, une bille de plus encore.",
+  "Un bonus essayé gratuitement est mis en vente à la boutique suivante : c'est le bon moment pour l'acheter.",
+  "Le nouveau tirage coûte plus cher à chaque fois : ne relance que si aucune offre ne t'aide.",
+  "L'épéiste frappe tous les orcs collés au mur et les archers visent le plus proche : laisse-leur les orcs presque morts.",
+  "Le tambour fait avancer toute la horde : tant qu'il est là, chaque lancer compte double.",
+  "Sous un tiers des PV, le château reçoit une fois par vague Multi-billes et l'aide à la visée : vise les groupes.",
+  "Le défi du jour a la même graine pour tout le monde : compare ton record avec tes amis.",
 ];
-function tipFor(wave) { return TIPS[(Math.max(1, wave) - 1) % TIPS.length]; }
+// Random order (D27): reshuffled for each run, so every shop of a run shows a different tip.
+let tipOrder = [];
+function shuffleTips() { tipOrder = TIPS.map((_, i) => i); for (let i = tipOrder.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [tipOrder[i], tipOrder[j]] = [tipOrder[j], tipOrder[i]]; } }
+shuffleTips();
+function tipFor(wave) { return TIPS[tipOrder[(Math.max(1, wave) - 1) % TIPS.length]]; }
 function drawTip(x, y, w, h, size = 13) {
   if (!uiChip("", x, y, w, h)) box(x, y, w, h, "#1b1630", "#3d3360", 3);
-  const i = (Math.max(1, S.wave) - 1) % TIPS.length;
   const compact = h < 100;
-  text("ASTUCE " + (i + 1) + "/" + TIPS.length, x + 14, y + (compact ? 6 : 10), 11, "#7fd13b", "display");
+  text("ASTUCE", x + 14, y + (compact ? 6 : 10), 11, "#7fd13b", "display");
   wrap(tipFor(S.wave), x + 14, y + (compact ? 22 : 30), w - 28, size, "#d7d1f0", compact ? 1.15 : 1.25);
 }
 function drawShopPortrait() {
@@ -3251,7 +3264,7 @@ function drawShop() {
     if (!uiButton("Red", cx - bw / 2, by, bw, bh, hov)) box(cx - bw / 2, by, bw, bh, hov ? "#e86a65" : "#d9534f", "#2b2233");
     text("VAGUE " + (S.wave + 1) + " →", cx, by + bh / 2 - (portrait ? 12 : 10), 20, "#fff", "display", "center");
   });
-  drawTip(BOARD.x + 36, y + 246, BOARD.w - 72, 104, 15);
+  drawTip(BOARD.x + 36, y + 246, BOARD.w - 72, 122, 15);
 }
 
 let endShownAt = 0;
