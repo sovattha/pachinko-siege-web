@@ -159,7 +159,7 @@ function loadSet(name, json) {
 loadSet("pixel", ASSETS); loadSet("flat", ASSETS3D);
 // Shop icons (Higgsfield lot 3, assets/icons.json), shared by both art sets.
 // Build version (VERSION file + git commit), injected by tools/build_web.py: shown on the title card and in pause.
-const BUILD = {"version": "34", "label": "v34", "commit": "a7b6492"};
+const BUILD = {"version": "35", "label": "v35", "commit": "ba47daf"};
 // Analytics (web/analytics.js, config from analytics.json): inert without a key, in test browsers
 // and for players who ask not to be tracked. Test browsers get the events in window.__analyticsLog.
 // Translations. The game is written in French; every string shown on screen goes through tr()
@@ -2585,7 +2585,7 @@ function stepAnim(dt) {
     }
     if (flightDone(a)) { a.stage = "fall"; a.t = 0; }
   } else if (a.stage === "fall") {
-    if (a.t >= 0.22 / speed) { applyLanding(a); a.stage = "land"; a.t = 0; }
+    if (a.t >= fallTime() / speed) { applyLanding(a); a.stage = "land"; a.t = 0; }
   } else if (a.stage === "land") {
     if (a.t >= (flyers.length ? 0.85 : 0.35) / Math.min(speed, 2)) { a.defenders = applyDefend(a); a.stage = "defend"; a.t = 0; }
   } else if (a.stage === "defend") {
@@ -3581,6 +3581,8 @@ function drawBackdrop(base, fallback, x, y, w, h) {
   if (f < 1) ctx.drawImage(img(biomePrev), x, y, w, h);
   ctx.globalAlpha = f; ctx.drawImage(img(biomeNow), x, y, w, h); ctx.globalAlpha = 1;
 }
+// The ball's fall from the slots to the orcs: 0.22 s over the plain, longer through a tall phone's sky.
+function fallTime() { return 0.22 * Math.sqrt((120 + P_SKY) / 120); }
 function orcFoot(id) { return IMG.field ? FIELD.y + (id % 2 ? 138 : 120) : FIELD.y + (id % 2 ? 146 : 124); }
 
 // Tall phones (2026-12-05): the sky above the battlefield continues the backdrop's top rows upward.
@@ -3626,7 +3628,8 @@ function drawField() {
     for (const b of anim.balls) {
       const exit = ballExit(b);
       const cell = Math.max(0, Math.min(S.cells - 1, Math.floor(exit.x * S.cells / (S.bw / U))));
-      const sp = S.spread || 1; ctx.fillStyle = "rgba(255,215,94,0.22)"; ctx.fillRect(cellX(cell - sp) - 15, FIELD.y, 30 * (2 * sp + 1), FIELD.h);
+      // On tall phones the column also lights the sky the ball falls through.
+      const sp = S.spread || 1; ctx.fillStyle = "rgba(255,215,94,0.22)"; ctx.fillRect(cellX(cell - sp) - 15, FIELD.y - P_SKY, 30 * (2 * sp + 1), FIELD.h + P_SKY);
     }
   }
   for (const r of groundRings) {
@@ -3659,10 +3662,14 @@ function drawField() {
   fxDraw("field");
   if (castleFallAt) drawFleeing(nowD, nArchers); else drawSwordsman(nowD);
   Weather.drawFront(ctx, FIELD);
-  // Falling ball onto the field.
+  // Falling ball onto the field: from the slots, through the sky on tall phones, speeding up.
   if (anim && anim.stage === "fall") {
-    const u = Math.min(1, anim.t / (0.22 / speed));
-    for (const b of anim.balls) drawBall(ORIGIN.x + ballExit(b).x, FIELD.y - 10 + u * 120, COLORS[b.player || 0], ballR() + 1);
+    const u = Math.min(1, anim.t / (fallTime() / speed)), top = FIELD.y - P_SKY - 10, dist = FIELD.y + 110 - top;
+    for (const b of anim.balls) {
+      const bx = ORIGIN.x + ballExit(b).x, by = top + u * u * dist, col = COLORS[b.player || 0];
+      if (P_SKY && u > 0.05) { ctx.globalAlpha = 0.35; for (let k = 1; k <= 3; k++) drawBall(bx, top + Math.max(0, u - k * 0.06) ** 2 * dist, col, ballR() + 1 - k); ctx.globalAlpha = 1; }
+      drawBall(bx, by, col, ballR() + 1);
+    }
   }
   ctx.restore();
   uiFrame(FIELD.x, FIELD.y - P_SKY, FIELD.w, FIELD.h + P_SKY, 4);
