@@ -139,7 +139,7 @@ function loadSet(name, json) {
 loadSet("pixel", ASSETS); loadSet("flat", ASSETS3D);
 // Shop icons (Higgsfield lot 3, assets/icons.json), shared by both art sets.
 // Build version (VERSION file + git commit), injected by tools/build_web.py: shown on the title card and in pause.
-const BUILD = {"version": "32", "label": "v32", "commit": "6354472"};
+const BUILD = {"version": "33", "label": "v33", "commit": "148428c"};
 // Analytics (web/analytics.js, config from analytics.json): inert without a key, in test browsers
 // and for players who ask not to be tracked. Test browsers get the events in window.__analyticsLog.
 // Analytics adapter (PostHog capture API, no SDK, no cookies).
@@ -4395,11 +4395,23 @@ async function boot() {
     window.__ps.fx = { spawn: fxSpawn, live: () => fxLive.length, peg: i => pegScreen(i), layout: () => ({ BOARD, FIELD, SLOTS_Y, ORIGIN, orcFoot: orcFoot(0) }) };
     NET.connect();
     track("game_opened", { platform: JeuxAnalytics.platform(), portrait, has_save: !!savedRun(), runs: prof.runs, best_wave: prof.best, wins: prof.wins, in_frame: window.top !== window });
-    // Where people leave: the page is closed or hidden for good while on this screen.
-    window.addEventListener("pagehide", () => {
+    // Where people leave. Phones rarely fire pagehide when the app is left or the tab switched, so
+    // game_left is also sent when the page is hidden (how: hidden), once until it shows again; a
+    // game_returned then tells a short switch away from a real exit.
+    let leftAt = 0;
+    const leave = how => {
+      if (leftAt) return;
+      leftAt = performance.now();
       const inRun = screen === "play" && S && (S.phase === 0 || S.phase === 1);
-      track("game_left", Object.assign(inRun ? runProps() : {}, { screen: paused ? "pause" : workshopOpen && screen === "title" ? "workshop" : screen, in_run: !!inRun, shop: !!(inRun && S.phase === 1), seconds: inRun ? Math.round((performance.now() - runStartedAt) / 1000) : 0 }));
+      track("game_left", Object.assign(inRun ? runProps() : {}, { how, screen: paused ? "pause" : workshopOpen && screen === "title" ? "workshop" : screen, in_run: !!inRun, shop: !!(inRun && S.phase === 1), seconds: inRun ? Math.round((performance.now() - runStartedAt) / 1000) : 0 }));
       ANALYTICS.flush();
+    };
+    window.addEventListener("pagehide", () => leave("closed"));
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") { leave("hidden"); return; }
+      if (!leftAt) return;
+      track("game_returned", { away_seconds: Math.round((performance.now() - leftAt) / 1000), screen });
+      leftAt = 0;
     });
     requestAnimationFrame(frame);
   } catch (e) {
