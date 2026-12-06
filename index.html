@@ -160,7 +160,7 @@ function loadSet(name, json) {
 loadSet("pixel", ASSETS); loadSet("flat", ASSETS3D);
 // Shop icons (Higgsfield lot 3, assets/icons.json), shared by both art sets.
 // Build version (VERSION file + git commit), injected by tools/build_web.py: shown on the title card and in pause.
-const BUILD = {"version": "39", "label": "v39", "commit": "46a69df"};
+const BUILD = {"version": "40", "label": "v40", "commit": "22010b5"};
 // Analytics (web/analytics.js, config from analytics.json): inert without a key, in test browsers
 // and for players who ask not to be tracked. Test browsers get the events in window.__analyticsLog.
 // Translations. The game is written in French; every string shown on screen goes through tr()
@@ -260,7 +260,7 @@ const BUILD = {"version": "39", "label": "v39", "commit": "46a69df"};
     "LE TWIST": "THE TWIST", "Orc écrasé → remonte sur le plateau → nouveau clou-orc.": "Crushed orc → back up on the board → new orc-peg.",
     "Un clou-orc oublié se réveille à la vague suivante.": "An orc-peg left untouched wakes up next wave.",
     "orcs écrasés en un lancer": "orcs crushed in one drop", "VISE PUIS VALIDE": "AIM THEN CONFIRM",
-    "Glisse pour viser, lâche pour lancer": "Swipe to aim, release to drop", "Souris ou ← → : viser": "Mouse or ← →: aim", "Maj : vite": "Shift: fast",
+    "Doigt sur le plateau : viser · ailleurs : visée fine": "Finger on board: aim · elsewhere: fine aim", "Doigt sur le plateau : viser": "Finger on board: aim", "ailleurs : visée fine": "elsewhere: fine aim", "Souris ou ← → : viser": "Mouse or ← →: aim", "Maj : vite": "Shift: fast",
     "COMMANDES": "CONTROLS", "Souris, doigt, clavier ou manette.": "Mouse, finger, keyboard or gamepad.", "Espace ou clic : lâcher la bille.": "Space or click: drop the ball.",
     "SON : COUPÉ": "SOUND: OFF", "SON : OUI": "SOUND: ON", "MUSIQUE : OUI": "MUSIC: ON", "MUSIQUE : NON": "MUSIC: OFF",
     // Biomes
@@ -274,7 +274,7 @@ const BUILD = {"version": "39", "label": "v39", "commit": "46a69df"};
     "1 à 4 : nombre de joueurs": "1 to 4: number of players", "Échap : retour": "Esc: back",
     "Lâche des billes, écrase la horde d'orcs.": "Drop balls, crush the orc horde.", "même partie pour tous": "same game for everyone",
     "QUI JOUE ?": "WHO'S PLAYING?", "SEUL": "SOLO", "1 joueur": "1 player", "À PLUSIEURS SUR CE TÉLÉPHONE": "TOGETHER ON THIS PHONE",
-    "un téléphone chacun": "one phone each", "Glisse le doigt pour viser, lève-le pour lâcher la bille.": "Swipe to aim, lift your finger to drop the ball.",
+    "un téléphone chacun": "one phone each", "Pose le doigt sur le plateau pour viser, lève-le pour lâcher la bille.": "Put your finger on the board to aim, lift it to drop the ball.",
     "solo": "solo",
     // Tips
     "ASTUCE": "TIP",
@@ -3327,7 +3327,7 @@ function drawBottomPortrait() {
     // Menus: no second JOUER button, the menu card holds the only choice (2026-12-05 audit).
     if (!uiPanel("panel", X, y, 612, P_CTRL_H)) box(X, y, 612, P_CTRL_H, "#241d3a", "#3d3360");
     text("COMMENT JOUER", X + 306, y + P_CTRL_H / 2 - 30, 13, "#a99fcf", "display", "center");
-    text("Glisse le doigt pour viser, lève-le pour lâcher la bille.", X + 306, y + P_CTRL_H / 2 - 2, 16, "#d7d1f0", "body", "center", "", 580);
+    text("Pose le doigt sur le plateau pour viser, lève-le pour lâcher la bille.", X + 306, y + P_CTRL_H / 2 - 2, 16, "#d7d1f0", "body", "center", "", 580);
     return;
   }
   const can = screen === "play" && S.phase === 0;
@@ -3834,7 +3834,7 @@ function drawRight() {
       ctx.fillStyle = COLORS[0]; ctx.fillRect(gx - 4, y + 38, 8, 22); }
       if (assistOn(0)) gaugeHint(x + 18, w - 36, y + 36, assistHint(0));
     }
-    text((touchAim ? "Glisse pour viser, lâche pour lancer" : "Souris ou ← → : viser · Maj : vite") + (S.sight ? " · lunette " + S.sight : ""), x + 18, y + 68, 13, "#a99fcf");
+    text((touchAim ? "Doigt sur le plateau : viser · ailleurs : visée fine" : "Souris ou ← → : viser · Maj : vite") + (S.sight ? " · lunette " + S.sight : ""), x + 18, y + 68, 13, "#a99fcf", "body", "left", "", w - 36);
   } else {
     text("COMMANDES", x + 18, y + 14, 12, "#a99fcf", "display");
     text("Souris, doigt, clavier ou manette.", x + 18, y + 36, 14, "#d7d1f0");
@@ -4337,6 +4337,14 @@ function aimAt(p) {
   // 1.4 board widths. A drag never launches; a short tap on the board does.
   if (touchAim) {
     if (!drag) return;
+    // Board aim (D35): a finger that went down on the board points the launcher straight at itself,
+    // like the mouse; no acceleration and no fine aim there. Elsewhere (panel, gauge, field) the
+    // relative drag below, with its fine aim, is unchanged.
+    if (drag.abs) {
+      if (Math.hypot(p.x - drag.x, p.y - drag.y) > 6) drag.moved = true;
+      aimPoint(l, p); aimTrack(performance.now());
+      return;
+    }
     if (drag.ly === undefined) drag.ly = drag.y;
     if (Math.hypot(p.x - drag.x, p.y - drag.y) > 6) drag.moved = true;
     const now = performance.now(), mx = p.x - drag.lx, my = p.y - drag.ly, dt = Math.max(1, now - drag.lt);
@@ -4355,6 +4363,9 @@ function aimAt(p) {
     aimTrack(now);
     return;
   }
+  aimPoint(l, p);
+}
+function aimPoint(l, p) {
   const dx = p.x - (ORIGIN.x + l.x), dy = Math.max(4, p.y - (ORIGIN.y + l.y));
   setAngle(Math.atan2(dx, dy) * 1800 / Math.PI, true);
 }
@@ -4386,7 +4397,10 @@ let fingers = 0;
 cv.addEventListener("pointerdown", ev => { ensureAudio(); cv.focus(); touchAim = ev.pointerType !== "mouse";
   if (ev.pointerType === "touch") { if (ev.isPrimary) touches.clear(); touches.add(ev.pointerId); fingers = touches.size; if (!ev.isPrimary || fingers > 1) { downInBoard = false; return; } } if (ev.pointerType !== "mouse") { try { cv.setPointerCapture(ev.pointerId); } catch (_) {} } const p = toCanvas(ev); const b = hit(p); downInBoard = !b && inBoard(p);
   // A finger aims from anywhere on screen that is not a button (orcs, panels, margins); only a tap on the board drops.
-  if (touchAim && !b && screen === "play") drag = { x: p.x, y: p.y, lx: p.x, ly: p.y, lt: performance.now(), moved: false, t: performance.now(), a0: S ? currentAngle() : 0, hist: [] };
+  if (touchAim && !b && screen === "play") {
+    drag = { x: p.x, y: p.y, lx: p.x, ly: p.y, lt: performance.now(), moved: false, t: performance.now(), a0: S ? currentAngle() : 0, hist: [], abs: downInBoard };
+    if (drag.abs) { aimAt(p); drag.a0 = S ? currentAngle() : 0; }
+  }
   else if (downInBoard && !touchAim) aimAt(p); });
 cv.addEventListener("pointerup", ev => {
   ensureAudio();
@@ -4400,11 +4414,13 @@ cv.addEventListener("pointerup", ev => {
   // Release to drop (player feedback, D33): lifting the finger after an aiming swipe launches the
   // ball, wherever the swipe started; a tap on the board still launches too. Not while a ball rolls.
   // D34: only once the aim has settled, at the angle it had before the finger rolled off.
+  // D35: a board aim lifted off the board is a change of mind: it keeps the aim and launches nothing.
+  if (touchAim && drag && drag.abs && drag.moved && !inBoard(p)) { downInBoard = false; drag = null; return; }
   if (touchAim && drag && drag.moved && !b && screen === "play" && !anim) { if (S && S.phase === 0 && settledRelease()) drop(); downInBoard = false; drag = null; return; }
   if (b && !(drag && drag.moved)) { if (b.enabled) press(b.id); }
   else if (!b && downInBoard && inBoard(p) && screen === "play") {
     if (!touchAim) { aimAt(p); drop(); }
-    else if (drag && !drag.moved && performance.now() - drag.t < 400) drop();
+    else if (drag && !drag.moved && (drag.abs || performance.now() - drag.t < 400)) drop();
   }
   downInBoard = false; drag = null;
 });
