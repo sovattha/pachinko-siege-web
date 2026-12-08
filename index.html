@@ -160,7 +160,7 @@ function loadSet(name, json) {
 loadSet("pixel", ASSETS); loadSet("flat", ASSETS3D);
 // Shop icons (Higgsfield lot 3, assets/icons.json), shared by both art sets.
 // Build version (VERSION file + git commit), injected by tools/build_web.py: shown on the title card and in pause.
-const BUILD = {"version": "42", "label": "v42", "commit": "9076da0"};
+const BUILD = {"version": "43", "label": "v43", "commit": "0465124"};
 // Analytics (web/analytics.js, config from analytics.json): inert without a key, in test browsers
 // and for players who ask not to be tracked. Test browsers get the events in window.__analyticsLog.
 // Translations. The game is written in French; every string shown on screen goes through tr()
@@ -735,7 +735,7 @@ const ANALYTICS = (() => {
 const reportError = JeuxAnalytics.errors(ANALYTICS);
 // Run context for analytics: how the run started, its id (kept in the save, so a resumed run is the
 // same run), its play time (visible time only) and what was bought in this shop.
-let runMode = "normal", runId = "", runFirstDrop = false, shopBought = 0, waveCastle = 0;
+let runMode = "normal", runId = "", runFirstDrop = false, runSped = 0, shopBought = 0, waveCastle = 0;
 const runClock = JeuxAnalytics.clock();
 const frameMeter = JeuxAnalytics.frames(ms => track("frame_stall", Object.assign(screen === "play" && S ? runProps() : {}, { ms, screen })));
 function newRunId() { return JeuxAnalytics.uuid7(Date.now(), Math.random); }
@@ -1984,7 +1984,28 @@ function drawDanger(tn) {
 let party = null;                 // wave-cleared celebration
 let arrows = [], later = [], coins = [];
 let swordSwing = 0, defenderJoy = 0, archerShot = [0, 0, 0, 0];
-let waveStat = { crushed: 0, gold: 0, drops: 0 };
+let waveStat = newWaveStat();
+// Play-style counters for balancing (D39), per wave (wave_cleared) and per run (run_ended): how each
+// ball was aimed, how long the player aimed, where the balls landed, drops that hurt no orc.
+// aimVia is the last way the aim moved before the drop ("none": dropped again without moving).
+let aimVia = "none", aimFrom = 0, waveFrom = 0, runStat = newRunStat();
+function newWaveStat() { return { crushed: 0, gold: 0, drops: 0, sped: 0, via: {}, aimMs: 0, balls: 0, x5: 0, x2: 0, dry: 0, assisted: 0 }; }
+// The wave's play style, sent with wave_cleared, and with run_ended for the wave the run ended on.
+function waveStyle() {
+  const w = waveStat;
+  return Object.assign(styleProps(w), {
+    aim_seconds_avg: w.drops ? Math.round(w.aimMs / w.drops / 100) / 10 : 0, wave_seconds: Math.max(0, runClock.seconds() - waveFrom),
+    balls: w.balls, balls_x5: w.x5, balls_x2: w.x2, dry_drops: w.dry, assisted_drops: w.assisted,
+  });
+}
+function newRunStat() { return { via: {}, dry: 0, assisted: 0, x5: 0, balls: 0 }; }
+function aimed(via) { aimVia = via; }
+const AIM_WAYS = ["mouse", "point", "swipe", "fine", "keys", "pad", "assist", "none"];
+function styleProps(w) {
+  const o = {};
+  for (const k of AIM_WAYS) o["aim_" + k] = w.via[k] || 0;
+  return o;
+}
 let waveStart = { crushed: 0, gold: 0, drops: 0 };   // authoritative counters when the wave began
 let record = 0, endlessBest = 0;
 try { endlessBest = Number(localStorage.getItem("ps-endless") || 0); } catch (_) {}
@@ -2113,11 +2134,11 @@ function resumeRun() {
   let drops = 0;
   for (const c of sv.cmds) { if (!applySaved(c)) break; saveLog.cmds.push(c); if (c[0] === "d" || c[0] === "t") drops++; }
   S = readState(); D = displayFrom(S, null); queueShown = S.queue; dropsShown = drops;
-  waveStat = { crushed: 0, gold: 0, drops: 0 }; waveStart = { crushed: S.crushed, gold: S.gold, drops: dropsShown };
+  waveStat = newWaveStat(); waveFrom = runClock.seconds(); aimFrom = performance.now(); waveStart = { crushed: S.crushed, gold: S.gold, drops: dropsShown };
   banner = { text: S.endless ? "SANS FIN · VAGUE " + S.wave : "VAGUE " + S.wave, sub: "Partie reprise", t: 0, life: 1.8 };
   saveWrite(S);
-  runMode = sv.daily ? "daily" : "normal"; runFirstDrop = dropsShown > 0; shopBought = 0; waveCastle = S.castle;
-  runId = typeof sv.rid === "string" && sv.rid ? sv.rid.slice(0, 64) : newRunId(); runClock.start(sv.secs); frameMeter.reset();
+  runMode = sv.daily ? "daily" : "normal"; runFirstDrop = dropsShown > 0; runSped = 0; runStat = newRunStat(); shopBought = 0; waveCastle = S.castle;
+  runId = typeof sv.rid === "string" && sv.rid ? sv.rid.slice(0, 64) : newRunId(); runClock.start(sv.secs); frameMeter.reset(); waveFrom = runClock.seconds();
   saveWrite(S);
   track("run_resumed", runProps());
 }
@@ -2138,15 +2159,15 @@ function newGame(players, isDaily = false, fixedSeed, fixedPerk, fixedWs) {
   aim = [0, 0, 0, 0]; lastCombo = 0; lastDamage = 0; lastMult = 0;
   floats = []; parts = []; flyers = []; attackers = []; dusts = []; rings = []; goldFlyers = []; groundRings = []; goldShown = 0; anim = null; banner = { text: daily ? "DÉFI DU JOUR" : "VAGUE 1", sub: daily ? "Même plateau pour tout le monde aujourd'hui" : runPerk ? PERK_LONG[runPerk] : "Les orcs arrivent par la droite", t: 0, life: 1.8 };
   screen = "play"; previewKey = ""; party = null; arrows = []; later = []; coins = [];
-  waveStat = { crushed: 0, gold: 0, drops: 0 }; waveStart = { crushed: S.crushed, gold: S.gold, drops: 0 }; endShownAt = 0;
+  waveStat = newWaveStat(); waveFrom = runClock.seconds(); aimFrom = performance.now(); waveStart = { crushed: S.crushed, gold: S.gold, drops: 0 }; endShownAt = 0;
   assistReset();
   boostReset();
   paused = false;
   if (!NET.on) { saveLog = { v: 1, seed, players, perk: runPerk, ws: runWs, daily, cmds: [] }; saveWrite(S); }
   if (fixedSeed === undefined || NET.on) {
     const again = startReason; startReason = "";
-    runMode = NET.on ? "online" : daily ? "daily" : "normal"; runFirstDrop = false; shopBought = 0; waveCastle = S.castle;
-    runId = newRunId(); runClock.start(0); frameMeter.reset(); saveWrite(S);
+    runMode = NET.on ? "online" : daily ? "daily" : "normal"; runFirstDrop = false; runSped = 0; runStat = newRunStat(); shopBought = 0; waveCastle = S.castle;
+    runId = newRunId(); runClock.start(0); frameMeter.reset(); waveFrom = runClock.seconds(); saveWrite(S);
     track("run_started", Object.assign(runProps(), { perk: PERKS[runPerk].name, workshop_levels: [0, 1, 2, 3, 4].reduce((m, i) => m + ((runWs >>> (4 * i)) & 15), 0), runs_before: prof ? prof.runs : 0, again: again || "title" }));
     track("wave_reached", Object.assign(runProps(), { castle: S.castle, gold: S.gold }));
   }
@@ -2208,7 +2229,7 @@ function assistAfterDrop(hits) {
 function assistSnap() {
   const p = activeAimer();
   if (!assistOn(p)) return;
-  setAngleOf(p, assistHint(p)); blip(1180, 0.05, "triangle", 0.04); blip(1568, 0.06, "triangle", 0.03, 60);
+  setAngleOf(p, assistHint(p)); aimed("assist"); blip(1180, 0.05, "triangle", 0.04); blip(1568, 0.06, "triangle", 0.03, 60);
   // D29: VISER ICI also fires (in coop it locks this player in, like LÂCHER).
   drop();
 }
@@ -2271,10 +2292,16 @@ function lockIn(p = aimer) {
 function drop() {
   ensureAudio();
   if (paused || screen !== "play" || !S || S.phase !== 0) return;
-  if (anim) { speed = 4; return; }
+  if (anim) { if (speed !== 4) speedUp(); speed = 4; return; }
   if (NET.on) { NET.lock(); return; }
   if (together()) { lockIn(); return; }
   fire();
+}
+// ACCÉLÉRER (the button, space or a tap while balls fly): counted per wave and per run; the first
+// one of a run also sends "ball_sped_up" so PostHog can count the players who use it.
+function speedUp() {
+  waveStat.sped++; runSped++;
+  if (runSped === 1) track("ball_sped_up", Object.assign(runProps(), { drops: dropsShown, seconds: runClock.seconds() }));
 }
 function fire() {
   const p = S.turn, a = aim[p];
@@ -2283,6 +2310,10 @@ function fire() {
   ready = [false, false, false, false]; aimer = 0;
   if (r < 0) return;
   dropsShown++; waveStat.drops++;
+  const tNow = performance.now(), wasAssist = assistOn(p);
+  if (!paused) waveStat.aimMs += Math.min(120000, Math.max(0, tNow - aimFrom));
+  waveStat.via[aimVia] = (waveStat.via[aimVia] || 0) + 1; runStat.via[aimVia] = (runStat.via[aimVia] || 0) + 1; aimVia = "none";
+  if (wasAssist) { waveStat.assisted++; runStat.assisted++; }
   if (!runFirstDrop) { runFirstDrop = true; track("first_drop", Object.assign(runProps(), { seconds: runClock.seconds() })); }
   const paths = readPath(), events = readEvents(), next = readState();
   saveCmd(cmd, next);
@@ -2311,6 +2342,12 @@ function fire() {
   let cut = after.findIndex(e => e[0] === 21 || e[0] === 22 || e[0] === 10 || e[0] === 12 || e[0] === 11);
   if (cut < 0) cut = after.length;
   speed = 1;
+  for (const k of Object.keys(hits)) if (hits[k] === 0) { waveStat.dry++; runStat.dry++; }
+  for (const b of balls) {
+    const ex = b.path[b.path.length - 1].x, m = S.mults[Math.max(0, Math.min(S.mults.length - 1, Math.floor(ex * S.mults.length / (S.bw / U))))];
+    waveStat.balls++; runStat.balls++;
+    if (m >= 5) { waveStat.x5++; runStat.x5++; } else if (m >= 2) waveStat.x2++;
+  }
   // Near miss drama: the last moments of a ball heading for the big slot play in slow motion.
   for (const b of balls) { const ex = b.path[b.path.length - 1].x, slot = Math.max(0, Math.min(S.mults.length - 1, Math.floor(ex * S.mults.length / (S.bw / U)))); b.big = S.mults[slot] >= 5; }
   anim = { stage: "flight", player: p, balls, f: 0, after, land: after.slice(0, cut), horde: after.slice(cut), next, t: 0, bounces: 0, hits };
@@ -2375,7 +2412,7 @@ function leaveShop() {
   track("shop_left", Object.assign(runProps({ ...S, wave: S.wave - 1 }), { bought: shopBought, gold_left: goldBefore })); shopBought = 0;
   track("wave_reached", Object.assign(runProps(), { castle: S.castle, gold: S.gold }));
   waveCastle = S.castle;
-  party = null; coins = []; waveStat = { crushed: 0, gold: 0, drops: 0 }; waveStart = { crushed: S.crushed, gold: S.gold, drops: dropsShown };
+  party = null; coins = []; waveStat = newWaveStat(); waveFrom = runClock.seconds(); aimFrom = performance.now(); waveStart = { crushed: S.crushed, gold: S.gold, drops: dropsShown };
   floats = floats.filter(f => !f.shop);
   queueShown = S.queue;
   const newLand = biomeFor(S) !== biomeFor({ wave: S.wave - 1, waves: S.waves });
@@ -2694,18 +2731,18 @@ function finishDrop(a) {
   const prev = D;
   S = a.next;
   D = displayFrom(S, prev);
-  anim = null; speed = 1; previewKey = "";
+  anim = null; speed = 1; previewKey = ""; aimFrom = performance.now();
   boostEndedFrom(a.after);
   if (a.hits) assistAfterDrop(a.hits);
   if (S.phase === 1) {
     shopSel = 0;
     // The wave just won: castle damage and the drops it took, for difficulty tuning.
-    track("wave_cleared", Object.assign(runProps(), { castle: S.castle, castle_max: S.castleMax, castle_lost: Math.max(0, waveCastle - S.castle), drops: waveStat.drops, crushed: waveStat.crushed, gold: S.gold, seconds: runClock.seconds() }));
+    track("wave_cleared", Object.assign(runProps(), { castle: S.castle, castle_max: S.castleMax, castle_lost: Math.max(0, waveCastle - S.castle), drops: waveStat.drops, sped_up: waveStat.sped, crushed: waveStat.crushed, gold: S.gold, seconds: runClock.seconds() }, waveStyle()));
   }
   if (S.phase === 2 || S.phase === 3) {
-    track("run_ended", Object.assign(runProps(), frameMeter.summary(), {
+    track("run_ended", Object.assign(runProps(), frameMeter.summary(), styleProps(runStat), {
       result: S.phase === 2 ? "won" : "lost", cause: S.phase === 3 ? "castle_destroyed" : "", orcs_left: S.orcs.length + S.queue,
-      crushed: S.crushed, best_combo: S.bestCombo, gold: S.gold, drops: dropsShown, castle_max: S.castleMax,
+      crushed: S.crushed, best_combo: S.bestCombo, gold: S.gold, drops: dropsShown, sped_up: runSped, castle_max: S.castleMax, dry_drops: runStat.dry, assisted_drops: runStat.assisted, balls: runStat.balls, balls_x5: runStat.x5,
       seconds: runClock.seconds(),
     }));
     recordRun();
@@ -4296,7 +4333,7 @@ function frameBody(now) {
   if (paused) { if (!canPause()) paused = false; else { pollPads(rdt); draw(); requestAnimationFrame(frame); return; } }
   if (screen === "intro") { if (!intro) screen = "title"; else { stepIntro(rdt); pollPads(rdt); draw(); requestAnimationFrame(frame); return; } }
   pollPads(rdt);
-  if (keyHeld.left || keyHeld.right) setAngle(currentAngleSafe() + (keyHeld.right ? 1 : -1) * rdt * (keyHeld.fast ? 400 : 150));
+  if (keyHeld.left || keyHeld.right) aimed("keys"), setAngle(currentAngleSafe() + (keyHeld.right ? 1 : -1) * rdt * (keyHeld.fast ? 400 : 150));
   // Hit stop freezes the world for a few frames on big impacts; the near miss toward the x5 slot plays slowly.
   let dt = rdt;
   const a0 = anim, nearMiss = !reduceMotion && a0 && a0.stage === "flight" && speed === 1 &&
@@ -4416,7 +4453,7 @@ function aimAt(p) {
     drag.v = drag.v === undefined ? Math.abs(dx) / dt : drag.v * 0.5 + (Math.abs(dx) / dt) * 0.5;   // smoothed speed
     if (drag.fine && drag.v > 1.2) drag.fine = false;
     const gain = drag.fine ? Math.min(aimGain(drag.v), FINE_GAIN) : aimGain(drag.v);
-    if (drag.moved && dx) setAngle(currentAngle() + dx * gain * 1600 / (BOARD.w * 1.4));
+    if (drag.moved && dx) aimed(drag.fine ? "fine" : "swipe"), setAngle(currentAngle() + dx * gain * 1600 / (BOARD.w * 1.4));
     aimTrack(now);
     return;
   }
@@ -4441,8 +4478,8 @@ function ballisticAngle(dx, dy) {
 function aimPoint(l, p) {
   const dx = p.x - (ORIGIN.x + l.x), dy = p.y - (ORIGIN.y + l.y), a = ballisticAngle(dx, dy);
   // A finger on the board gets exactly its spot: no pull toward the assist's golden angle either.
-  if (touchAim) { if (S) setAngleOf(activeAimer(), a); }
-  else setAngle(a, true);
+  if (touchAim) { if (S) { aimed("point"); setAngleOf(activeAimer(), a); } }
+  else { aimed("mouse"); setAngle(a, true); }
 }
 let downInBoard = false, drag = null;
 // Finger speed (canvas px per ms) to aim gain: 0.15 below 0.15 px/ms (players creep the finger
@@ -4642,7 +4679,7 @@ function pollPads(dt) {
       const ax = Math.abs(pad.axes[0]) > 0.2 ? pad.axes[0] : 0;
       const dpad = (now[15] ? 1 : 0) - (now[14] ? 1 : 0);
       const who = together() && pads.length > 1 && !NET.on ? idx : activeAimer();
-      if ((ax || dpad) && who < S.players) setAngleOf(who, aim[who] + (ax || dpad) * dt * (now[5] ? 400 : 160));
+      if ((ax || dpad) && who < S.players) aimed("pad"), setAngleOf(who, aim[who] + (ax || dpad) * dt * (now[5] ? 400 : 160));
       if (pressed(0)) { if (together() && pads.length > 1 && !anim && !NET.on) { if (who < S.players) lockIn(who); } else press("drop"); }
     } else if (S.phase === 1) {
       if (party) { if (pressed(0) || pressed(9) || pressed(1)) skipParty(); return; }
@@ -5120,7 +5157,7 @@ async function boot() {
     if (!perkUnlocked(titlePerk)) titlePerk = 0;
     wasm.new_game(1, 1); S = readState(); D = displayFrom(S, null); queueShown = S.queue;
     document.getElementById("loading").hidden = true;
-    window.__ps = { build: BUILD, net: NET, audioInfo: () => ({ state: audio ? audio.state : "none", session: navigator.audioSession ? navigator.audioSession.type : "", keep: !!keepAlive && !keepAlive.paused }), paused: () => paused, saved: () => savedRun(), hash: () => wasm.state_hash_lo(), frameErrors: () => frameErrors, danger: () => danger, audioState: () => (audio ? audio.state : "none"), aim: () => currentAngleSafe(), aimedSlot: () => predictedSlot, press, profile: () => prof, perk: () => titlePerk, unlocked: () => unlockedNow, state: () => S, disp: () => D, continueEndless: () => continueEndless(), anim: () => anim, party: () => party, assist: () => assist, assistHint: p => assistHint(p), assistSnap: () => assistSnap(), buttons: () => buttons, aimBy: d => setAngle(currentAngleSafe() + d), flight: a => readPreview(activeAimer(), a, true), layout: () => ({ top: P_TOP, h: H, portrait }), aimGeo: () => ({ origin: ORIGIN, board: BOARD, launcher: S.launchers[activeAimer()] }), setAngle: a => { aim[activeAimer()] = a; }, ready: () => ready, screen: () => screen, splash: () => splash,
+    window.__ps = { build: BUILD, net: NET, audioInfo: () => ({ state: audio ? audio.state : "none", session: navigator.audioSession ? navigator.audioSession.type : "", keep: !!keepAlive && !keepAlive.paused }), paused: () => paused, saved: () => savedRun(), hash: () => wasm.state_hash_lo(), frameErrors: () => frameErrors, danger: () => danger, audioState: () => (audio ? audio.state : "none"), aim: () => currentAngleSafe(), aimedSlot: () => predictedSlot, playStyle: () => ({ via: aimVia, wave: waveStat }), press, profile: () => prof, perk: () => titlePerk, unlocked: () => unlockedNow, state: () => S, disp: () => D, continueEndless: () => continueEndless(), anim: () => anim, party: () => party, assist: () => assist, assistHint: p => assistHint(p), assistSnap: () => assistSnap(), buttons: () => buttons, aimBy: d => setAngle(currentAngleSafe() + d), flight: a => readPreview(activeAimer(), a, true), layout: () => ({ top: P_TOP, h: H, portrait }), aimGeo: () => ({ origin: ORIGIN, board: BOARD, launcher: S.launchers[activeAimer()] }), setAngle: a => { aim[activeAimer()] = a; }, ready: () => ready, screen: () => screen, splash: () => splash,
       // Test hook: plays every one-shot animation at once, for frame-by-frame review.
       demoAnims: () => {
         for (let k = 0; k < 4; k++) attackers.push({ o: { id: k, kind: k, dx: FIELD.x + 60 + k * 70 }, t: 0 });
