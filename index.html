@@ -160,7 +160,7 @@ function loadSet(name, json) {
 loadSet("pixel", ASSETS); loadSet("flat", ASSETS3D);
 // Shop icons (Higgsfield lot 3, assets/icons.json), shared by both art sets.
 // Build version (VERSION file + git commit), injected by tools/build_web.py: shown on the title card and in pause.
-const BUILD = {"version": "44", "label": "v44", "commit": "7d2aaab"};
+const BUILD = {"version": "45", "label": "v45", "commit": "7a0291b"};
 // Analytics (web/analytics.js, config from analytics.json): inert without a key, in test browsers
 // and for players who ask not to be tracked. Test browsers get the events in window.__analyticsLog.
 // Translations. The game is written in French; every string shown on screen goes through tr()
@@ -239,7 +239,8 @@ const BUILD = {"version": "44", "label": "v44", "commit": "7d2aaab"};
     // Banners and floats
     "Partie reprise": "Game resumed", "DÉFI DU JOUR": "DAILY CHALLENGE", "Même plateau pour tout le monde aujourd'hui": "Same board for everyone today",
     "Les orcs arrivent par la droite": "The orcs come from the right", "LÂCHER": "DROP", "TOUS : LÂCHER !": "ALL: DROP!",
-    "VISER ICI": "AIM HERE", "VISER ICI (A)": "AIM HERE (A)", "CHÂTEAU PLEIN": "CASTLE FULL", "NOUVEAU TIRAGE": "REROLL",
+    "VISER ICI": "AIM HERE", "Touche ici pour lâcher la bille !": "Tap here to drop the ball!",
+    "Clique ici (ou Espace) pour lâcher la bille !": "Click here (or Space) to drop the ball!", "VISER ICI (A)": "AIM HERE (A)", "CHÂTEAU PLEIN": "CASTLE FULL", "NOUVEAU TIRAGE": "REROLL",
     "GELÉ !": "FROZEN!", "+1 PV CHÂTEAU": "+1 CASTLE HP", "+1 PV": "+1 HP", "RECUL !": "KNOCKBACK!", "+1 PUISSANCE": "+1 POWER",
     "DIVISÉE !": "SPLIT!", "POW": "POW", "CARNAGE": "CARNAGE", "RAVAGE": "RAMPAGE", "TRIPLÉ": "TRIPLE", "DOUBLÉ": "DOUBLE",
     "RÉVEILLÉ !": "AWAKE!", "REPOUSSÉE !": "REPELLED!", "CLOU-ORC !": "ORC-PEG!",
@@ -2179,6 +2180,7 @@ function newGame(players, isDaily = false, fixedSeed, fixedPerk, fixedWs) {
   screen = "play"; previewKey = ""; party = null; arrows = []; later = []; coins = [];
   waveStat = newWaveStat(); waveFrom = runClock.seconds(); aimFrom = performance.now(); waveStart = { crushed: S.crushed, gold: S.gold, drops: 0 }; endShownAt = 0;
   assistReset();
+  coachStart(players, fixedSeed);
   boostReset();
   paused = false;
   if (!NET.on) { saveLog = { v: 1, seed, players, perk: runPerk, ws: runWs, daily, cmds: [] }; saveWrite(S); }
@@ -2298,6 +2300,60 @@ function drawAssist(p, now) {
     });
   }
 }
+// First-drop coach (2026-12-18): 30 % of new CrazyGames players left before their first ball.
+// In a player's very first solo run the aim starts on the suggested angle, so one press is enough,
+// and until that first drop a hand taps the drop button under a line that says what to do.
+const COACH_DELAY = 1.6;   // seconds: after the "VAGUE 1" banner
+let coachFrom = 0;         // performance.now() when the coach started; 0 = off
+function coachStart(players, fixedSeed) {
+  coachFrom = 0;
+  if (NET.on || daily || players !== 1 || fixedSeed !== undefined || veteran()) return;
+  coachFrom = performance.now(); aim[0] = assistHint(0);
+}
+function coachOn() { return coachFrom > 0 && !runFirstDrop && screen === "play" && !!S && S.phase === 0 && !anim && !paused && !splash && !NET.on; }
+function coachTouch() { try { return touchAim || matchMedia("(pointer: coarse)").matches; } catch (_) { return touchAim; } }
+function drawCoach() {
+  if (!coachOn()) return;
+  const t = (performance.now() - coachFrom) / 1000 - COACH_DELAY, b = buttons.find(q => q.id === "drop");
+  if (t < 0 || !b) return;
+  const fade = Math.min(1, t / 0.4), cyc = reduceMotion ? 0.5 : (t % 1.1) / 1.1;
+  // Tap cycle: the hand comes down onto the button, presses, and lifts again.
+  const down = cyc < 0.45 ? cyc / 0.45 : cyc < 0.6 ? 1 : 1 - (cyc - 0.6) / 0.4, press = cyc >= 0.45 && cyc < 0.6;
+  ctx.save(); ctx.globalAlpha = fade;
+  // Gold frame pulsing around the button.
+  const glow = reduceMotion ? 0.8 : 0.55 + 0.45 * Math.sin(t * 6);
+  ctx.globalAlpha = fade * glow; ctx.strokeStyle = "#ffd84a"; ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.roundRect(b.x - 5, b.y - 5, b.w + 10, b.h + 10, 12); ctx.stroke();
+  ctx.globalAlpha = fade;
+  // A ripple where the finger lands.
+  const tx = b.x + b.w * 0.78, ty = b.y + b.h * 0.6;
+  if (cyc >= 0.45) { const k = (cyc - 0.45) / 0.55; ctx.globalAlpha = fade * (1 - k); ctx.strokeStyle = "#fff6c8"; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(tx, ty, 8 + 26 * k, 0, Math.PI * 2); ctx.stroke(); ctx.globalAlpha = fade; }
+  drawCoachHand(tx, ty - 26 * (1 - down) - (press ? 0 : 2), press);
+  // What to do, in a bubble above the button.
+  const msg = coachTouch() ? "Touche ici pour lâcher la bille !" : "Clique ici (ou Espace) pour lâcher la bille !";
+  const fs = portrait ? 15 : 16; ctx.font = `700 ${fz(fs)}px "Pixelify Sans", sans-serif`;
+  const tw = Math.min(W - 24, ctx.measureText(tr(msg)).width + 28), bh = fs + 20;
+  const bx = Math.max(12, Math.min(W - 12 - tw, b.x + b.w - tw)), by = b.y - bh - 16 - (reduceMotion ? 0 : 3 * Math.sin(t * 3));
+  rrect(bx, by, tw, bh, 10, "#fff6c8", "#5a3a00", 2);
+  const ax = Math.min(bx + tw - 18, Math.max(bx + 18, tx));
+  ctx.fillStyle = "#fff6c8"; ctx.beginPath(); ctx.moveTo(ax - 8, by + bh - 1); ctx.lineTo(ax + 8, by + bh - 1); ctx.lineTo(ax, by + bh + 9); ctx.closePath(); ctx.fill();
+  text(msg, bx + tw / 2, by + (bh - fs) / 2 - 1, fs, "#2a1a08", "body", "center", "700", tw - 16);
+  ctx.restore();
+}
+// A white pointing hand, fingertip at (x, y), drawn in vector so it needs no asset.
+function drawCoachHand(x, y, press) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(-0.35); const s = press ? 0.94 : 1; ctx.scale(s, -s);   // drawn tip-up, flipped so the hand hangs above the tip
+  ctx.lineWidth = 2.5; ctx.strokeStyle = "#2a1a08"; ctx.fillStyle = "#ffffff"; ctx.lineJoin = "round";
+  ctx.beginPath();
+  ctx.roundRect(-6, 0, 12, 30, 6);           // index finger
+  ctx.fill(); ctx.stroke();
+  ctx.beginPath(); ctx.roundRect(-8, 22, 30, 30, 9); ctx.fill(); ctx.stroke();    // palm and folded fingers
+  ctx.beginPath(); ctx.roundRect(-15, 28, 12, 18, 6); ctx.fill(); ctx.stroke();   // thumb
+  ctx.fillStyle = "#ffffff"; ctx.fillRect(-4, 20, 8, 6);                           // join finger to palm
+  ctx.strokeStyle = "rgba(42,26,8,0.35)"; ctx.lineWidth = 2;
+  for (const fx of [6, 13]) { ctx.beginPath(); ctx.moveTo(fx, 30); ctx.lineTo(fx, 40); ctx.stroke(); }
+  ctx.restore();
+}
 // Locks player p (default: the active aimer); fires when everybody is ready.
 function lockIn(p = aimer) {
   if (ready[p]) return;
@@ -2332,7 +2388,7 @@ function fire() {
   if (!paused) waveStat.aimMs += Math.min(120000, Math.max(0, tNow - aimFrom));
   waveStat.via[aimVia] = (waveStat.via[aimVia] || 0) + 1; runStat.via[aimVia] = (runStat.via[aimVia] || 0) + 1; aimVia = "none";
   if (wasAssist) { waveStat.assisted++; runStat.assisted++; }
-  if (!runFirstDrop) { runFirstDrop = true; track("first_drop", Object.assign(runProps(), { seconds: runClock.seconds() })); }
+  if (!runFirstDrop) { runFirstDrop = true; track("first_drop", Object.assign(runProps(), { seconds: runClock.seconds(), coached: coachFrom > 0 })); }
   const paths = readPath(), events = readEvents(), next = readState();
   saveCmd(cmd, next);
   // Aim assist bookkeeping: did each player's balls hurt or crush an orc? (defenders not counted)
@@ -3298,6 +3354,7 @@ function draw() {
     if (banner.sub) text(banner.sub, BOARD.x + 306, by + 58, 17, "#d7d1f0", "body", "center");
     ctx.globalAlpha = 1;
   }
+  drawCoach();
   if (paused) { buttons = []; drawPause(); }
   if (splash) { drawSplash(); buttons = []; }
 }
